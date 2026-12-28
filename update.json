@@ -1,9 +1,9 @@
 {
- "version": 6,
- "notes": "1/4-mile drag strip with launch physics, ghost race codes, live 1v1 and time slips",
+ "version": 7,
+ "notes": "Parts placed like the game does (no more floating doors, hoods, wheels), tyre colours, endless sharper strip, 1/8, 1/4, 1/2 mile and roll pull",
  "files": {
-  "app.py": "745fddd5b4230aba4229936ad3b04d061e3c17954123e22084bc627a188cc5d0",
-  "core.py": "f8fd737b0282476040067eda8e33061d6212908ff016db22b7698f2a73509b86",
-  "index.html": "ded336b2e298ce986194549e72184ea207c84448a692c83b761ac96f70730e27"
+  "app.py": "29904b9ec05dd53e9d57cf56ee10a8dbcae0c5658e296a1e6a144a1186a5cc0e",
+  "core.py": "305e1c6f4a62eb17a65c2fc9bf3e6f9784b2c57a6d9dc67c818530e49bc701cc",
+  "index.html": "4dbe630b182ca34330bbf334369ca2216f1b6655df7420830e98c9796ce3a452"
  }
 }

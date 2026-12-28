@@ -409,7 +409,8 @@ def _jbeam_index(path):
                         for row in rows(p.get(key)):
                             if isinstance(row, list) and row:
                                 for x in row[1:]:
-                                    if isinstance(x, dict) and 'nodeOffset' in x: offsets[str(row[col])] = _xyz(x['nodeOffset'], [0, 0, 0])
+                                    if isinstance(x, dict) and ('nodeOffset' in x or 'nodeMove' in x):
+                                        offsets[str(row[col])] = [_xyz(x[k], [0, 0, 0]) if k in x else None for k in ('nodeOffset', 'nodeMove')]
                     out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets, 'x': _limits(name, p)}
                 except Exception: continue
     return out
@@ -525,6 +526,11 @@ def _local(node, ns):
             s = [x*x*k+co, x*y*k-z*si, x*z*k+y*si, 0, y*x*k+z*si, y*y*k+co, y*z*k-x*si, 0, z*x*k-y*si, z*y*k+x*si, z*z*k+co, 0, 0, 0, 0, 1]
         m = _mat_mul(m, s)
     return m
+
+def _unparked(m):
+    """BeamNG places a flexbody at the jbeam's `pos` (zero if it has none), not at the model file's node position.
+    Authors drag doors, hoods and lights aside while working, so that position must be ignored."""
+    return [0.0 if i in (3, 7, 11) else v for i, v in enumerate(m)]
 
 def _b64(a): return base64.b64encode(a.tobytes()).decode()
 
@@ -657,7 +663,7 @@ def _place_binary(meshes, owners, materials, nodes, rotations, translations):
         floats, prims, idx = _ints(verts, 'f'), _ints(prims, 'I'), _ints(idx, 'I')
         coords = _ints(tverts, 'f') if tverts is not None and len(tverts) else []
         for label, node in owners[index].items():
-            m = placement(node)
+            m = _unparked(placement(node))
             out = array.array('h')
             for i in range(0, len(floats), 3):
                 x, y, z = floats[i:i + 3]
@@ -732,7 +738,7 @@ def _read_collada(data, wanted):
             for inst in node.findall(kind):
                 if label:
                     gid = source_of(inst.get('url', '')[1:], kind == 'instance_controller')
-                    if gid in geometry_at: found.setdefault(label, []).append((gid, m))
+                    if gid in geometry_at: found.setdefault(label, []).append((gid, _unparked(m)))
         for inst in node.findall('instance_node'):
             target = shared_nodes.get(inst.get('url', '')[1:])
             if target is not None: walk(target, m, label, depth + 1)
@@ -757,10 +763,6 @@ def _read_collada(data, wanted):
                 pos_id = next(i.get('source')[1:] for i in vert.findall('input') if i.get('semantic') == 'POSITION')
                 src = sources[pos_id]
                 values = array.array('f', map(float, src.find('float_array').text.split()))
-                # a few mods park a panel beside the car in the file; no car is this wide, so bring it back
-                if abs(m[3] * unit) > 2 and len(values) > 2:
-                    xs = values[0::3]
-                    if abs((min(xs) + max(xs)) / 2 * unit) < 1.2: m = m[:3] + [0.0] + m[4:]
                 accessor = src.find('technique_common/accessor')
                 stride = int(accessor.get('stride', 3)) if accessor is not None else 3
                 base = len(verts) // 3
@@ -942,7 +944,7 @@ class Models:
             for z in opened: z.close()
         return out
 
-    def _parts(self, path): return self._once('jbeam3', path, _jbeam_index)
+    def _parts(self, path): return self._once('jbeam5', path, _jbeam_index)
     def _names(self, path): return self._once('models', path, _dae_names)
 
     def _zips(self, model, car_mods):
@@ -991,7 +993,7 @@ class Models:
                 for i in book['parts'].get(key, [])[:1]:
                     found = table(book['zips'][i]).get(key)
                     if found: return found
-        offsets, instances, limits = {'/': [0, 0, 0]}, [], {}
+        offsets, instances, limits = {'/': [[0] * 3, [0] * 3]}, [], {}
         for path, name in tree:
             info = lookup(name)
             if not info: continue
@@ -999,17 +1001,19 @@ class Models:
             for k, v in info.get('x', {}).items():
                 v = v if k == 'engineBlockMaterial' else evaluate(v, variables or {})
                 if v: limits[k] = v
-            off = offsets.get(path, [0, 0, 0])
+            shift, move = offsets.get(path, ([0] * 3, [0] * 3))  # nodeOffset (mirrored left/right) and nodeMove (not)
             for slot in [p for p, _ in tree if p.startswith(path) and p != path and p[len(path):].count('/') == 1]:
-                o = numbers(info['o'].get(slot[len(path):-1], [0, 0, 0]))
-                offsets[slot] = [off[0] + o[0], off[1] + o[1], off[2] + o[2]]
+                # as in the game, a slot's own setting replaces the inherited one rather than adding to it
+                own = info['o'].get(slot[len(path):-1], (None, None))
+                offsets[slot] = [numbers(a) if a else b for a, b in zip(own, (shift, move))]
             for mesh, pos, rot, scale in info['f']:
                 if mesh.startswith('$'):
                     mesh = formula(mesh, variables or {})
                     if not isinstance(mesh, str): continue
                 pos, rot, scale = numbers(pos), numbers(rot), numbers(scale)
-                x = pos[0] + (off[0] if pos[0] >= 0 else -off[0])
-                instances.append([name, mesh, [x, pos[1] + off[1], pos[2] + off[2]], rot, scale])
+                x = pos[0] + (shift[0] if pos[0] >= 0 else -shift[0]) + move[0]
+                instances.append([name, mesh, [x, pos[1] + shift[1] + move[1], pos[2] + shift[2] + move[2]], rot, scale])
+        tyres = sorted({name for path, name in tree if re.search(r'tire|tyre', path.rstrip('/').rsplit('/', 1)[-1], re.I)})
         need = {i[1] for i in instances}
         meshes, used = {}, set()
         def plain(n): return re.sub(r'[\s_\-.]+', '', re.sub(r'(_lod\d+|\.\d{3})$', '', n, flags=re.I)).lower()
@@ -1024,7 +1028,7 @@ class Models:
                 progress('Converting ' + os.path.basename(dae))
                 todo = {}
                 for stored, asked in wanted.items():
-                    key = self._key('mesh2|' + dae + '|' + stored, path)
+                    key = self._key('mesh3|' + dae + '|' + stored, path)
                     f = os.path.join(self.cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
                     hit = _cached(self.cache, key, dict) if os.path.isfile(f) else None
                     if hit: meshes[asked] = hit
@@ -1037,7 +1041,7 @@ class Models:
                 for stored, asked in todo.items():
                     if stored in got:
                         meshes[asked] = got[stored]
-                        _cached(self.cache, self._key('mesh2|' + dae + '|' + stored, path), lambda: got[stored])
+                        _cached(self.cache, self._key('mesh3|' + dae + '|' + stored, path), lambda: got[stored])
         def sources():
             yield from first
             # then only the other mods the catalog says hold something still missing
@@ -1091,5 +1095,5 @@ class Models:
         textures = {}
         try: textures = self._textures(meshes, first, folder, progress)
         except Exception as e: progress(f'Badges skipped: {e}')
-        return {'textures': textures, 'rescued': rescued, 'body': has_body(instances, meshes), 'meshes': meshes, 'instances': [i for i in instances if i[1] in meshes],
+        return {'tyres': tyres, 'textures': textures, 'rescued': rescued, 'body': has_body(instances, meshes), 'meshes': meshes, 'instances': [i for i in instances if i[1] in meshes],
                 'missing': len(lost), 'lost': lost, 'limits': limits, 'fallback': fallback}

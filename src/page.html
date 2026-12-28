@@ -20,7 +20,9 @@
   <div id="draghud" hidden>
    <div class="dtop"><button id="dragexit">← Garage</button><input id="code" placeholder="Paste a friend’s HBT-RUN:// code"><button id="loadrun">Load Opponent</button><select id="bests" title="Personal bests"></select><button id="clearopp">Solo</button></div>
    <details class="droom"><summary>Live 1v1 Room</summary><div class="bar"><input id="rcode" maxlength="4" placeholder="CODE"><input id="raddr" placeholder="Host’s address (blank if you host)"></div><div class="bar"><button id="host">Host</button><button id="join">Join</button></div><small id="roomnote"></small></details>
+   <div id="modes"><button data-mode="8">1/8 Mile</button><button data-mode="4" class="on">1/4 Mile</button><button data-mode="2">1/2 Mile</button><button data-mode="roll">Roll Pull</button><button id="rollfrom" title="Switch roll speed" hidden></button></div>
    <div id="oppname">No opponent loaded</div>
+   <div id="count" hidden></div>
    <div id="slip" hidden></div>
    <div class="dbottom"><div id="leds"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="dread"><b id="dspeed">0</b><small>MPH</small><b id="dgear">1</b><small>GEAR</small><span id="dtime"></span></div><div class="bar"><button id="dauto" class="on">Auto-Shift</button><button id="paddle" class="go">Shift ▲ (E)</button></div><div id="dragmsg"></div></div>
   </div>

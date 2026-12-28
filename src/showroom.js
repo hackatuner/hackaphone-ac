@@ -147,7 +147,9 @@ function decals(data, into) {
 function makeMeshes(cache, model, data, release, textures) {
   return data.instances.map(([part, name, pos, rot, scale]) => {
     const g = geometry(cache, model + '|' + name + '|' + data.meshes[name].v.length, data.meshes[name], release);
-    const kinds = g.userData.names.map((m) => classify(m, name));
+    // tyre meshes are often named after the tyre's brand, so the slot they sit in decides
+    const tyre = data.tyres?.includes(part);
+    const kinds = g.userData.names.map((m) => (tyre && !/rim|wheel|lug|chrome|alloy|metal/i.test(m) ? 'rubber' : classify(m, name)));
     const textured = data.meshes[name].g.map(([material, , coords]) => (coords && textures?.get(material)) || null);
     const mesh = new THREE.Mesh(g, kinds.map((k, i) => textured[i] || LIB[k]));
     mesh.matrixAutoUpdate = false;

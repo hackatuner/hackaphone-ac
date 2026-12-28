@@ -6,7 +6,7 @@ RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 HOME = os.path.join(LOCAL, 'BeamMPServerTuner')
 SETTINGS = os.path.join(HOME, 'settings.json')
-VERSION, UPDATE_DIR = 6, None
+VERSION, UPDATE_DIR = 7, None
 
 CRASHES = os.path.join(LOCAL, 'HacksBeamTune', 'crash_logs')
 
@@ -357,7 +357,7 @@ class Api:
     def drag_bests(self): return read_json(os.path.join(HOME, 'drag_bests.json'), [])
     def drag_save(self, runs):
         os.makedirs(HOME, exist_ok=True)
-        write_whole(os.path.join(HOME, 'drag_bests.json'), json.dumps(list(runs)[:10]).encode('utf-8'))
+        write_whole(os.path.join(HOME, 'drag_bests.json'), json.dumps(list(runs)[:60]).encode('utf-8'))
     def host_room(self, port=8765):
         """Only starts when the player presses Host; it stops when the app closes."""
         try:
