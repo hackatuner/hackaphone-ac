@@ -1,12 +1,33 @@
 """Hacka Beam Tune desktop window."""
-import base64, glob, json, os, re, shutil, string, sys, threading, traceback
+import base64, glob, hashlib, json, os, re, shutil, string, sys, threading, time, traceback, urllib.request
 import core, updater
 
 RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 HOME = os.path.join(LOCAL, 'BeamMPServerTuner')
 SETTINGS = os.path.join(HOME, 'settings.json')
-VERSION, UPDATE_DIR = 4, None
+VERSION, UPDATE_DIR = 5, None
+
+CRASHES = os.path.join(LOCAL, 'HacksBeamTune', 'crash_logs')
+
+def crash_log(text):
+    """One timestamped file per day, so a problem can be looked at afterwards."""
+    try:
+        os.makedirs(CRASHES, exist_ok=True)
+        with open(os.path.join(CRASHES, time.strftime('%Y-%m-%d') + '.log'), 'a', encoding='utf-8') as f:
+            f.write(f"--- {time.strftime('%H:%M:%S')} version {VERSION}\n{text}\n")
+    except OSError: pass
+
+def watch():
+    sys.excepthook = lambda *e: crash_log(''.join(traceback.format_exception(*e)))
+    threading.excepthook = lambda a: crash_log(''.join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+
+def write_whole(path, data):
+    """Write beside the file, then swap it in, so a crash never leaves half a config."""
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 def version_key(p): return [int(x) for x in re.findall(r'\d+', os.path.basename(p))]
 
@@ -68,6 +89,144 @@ def detect():
     return {'vehicles': vehicles, 'launcher': launchers[0] if launchers else '',
             'content': os.path.join(games[0], 'content', 'vehicles') if games else ''}
 
+# ---- servers: profiles from the launcher log, favourites and the public list ----
+LIST_URL = 'https://backend.beammp.com/servers-info'
+ALL = 'all'
+
+def clean(name): return re.sub(r'\^.', '', str(name or '')).strip()
+
+def read_json(path, default):
+    try:
+        with open(path, encoding='utf-8-sig', errors='replace') as f: return json.load(f)
+    except (OSError, ValueError): return default
+
+def log_sessions(launcher):
+    """[(when joined, [mod names])] from Launcher.log and any rotated copies, oldest first."""
+    out = []
+    for path in glob.glob(os.path.join(glob.escape(launcher), 'Launcher.log*')):
+        try:
+            with open(path, errors='replace') as f:
+                for line in f:
+                    if 'Mod info:' not in line: continue
+                    try:
+                        mods = [core.mod_key(m['file_name']) for m in json.loads(line.split('Mod info:', 1)[1])]
+                        stamp = time.mktime(time.strptime(line[1:20], '%d/%m/%Y %H:%M:%S'))
+                        out.append((stamp, mods))
+                    except (ValueError, KeyError, TypeError, OverflowError): continue
+        except OSError: continue
+    return sorted(out, key=lambda x: x[0])
+
+def live_mods(entry): return [core.mod_key(m) for m in str(entry.get('modlist', '')).replace('/', '').split(';') if m.strip()]
+def address(entry): return f"{entry.get('ip')}:{entry.get('port')}"
+
+def fetch_list():
+    req = urllib.request.Request(LIST_URL, headers={'User-Agent': 'HackaBeamTune'})
+    with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read(40_000_000))
+    return [e for e in data if isinstance(e, dict)]
+
+def overlap(a, b):
+    a, b = set(a), set(b)
+    return len(a & b) / len(a | b) if a | b else 0
+
+def merge_profiles(saved, sessions, favourites, live):
+    """Saved profiles plus whatever the logs, favourites and live list now tell us."""
+    profiles = {p['id']: p for p in saved if isinstance(p, dict) and p.get('id')}
+    by_address = {address(e): e for e in live}
+    for fav in favourites if isinstance(favourites, list) else []:
+        if not isinstance(fav, dict) or not fav.get('ip'): continue
+        a = address(fav)
+        p = profiles.setdefault(a, {'id': a, 'mods': [], 'seen': 0})
+        p.update(name=clean(fav.get('sname')) or a, ip=fav.get('ip'), port=fav.get('port'), map=fav.get('map', ''))
+    for a, p in profiles.items():
+        entry = by_address.get(a)
+        if entry and live_mods(entry) and not p.get('custom'): p['mods'] = live_mods(entry)
+    for stamp, mods in sessions:
+        if not mods: continue
+        # which server was this? the log doesn't say, so compare mod lists, then the map
+        best = max(((overlap(mods, live_mods(e)), address(e), e) for e in live if e.get('modlist')), default=(0, '', None))
+        if best[0] >= .6:
+            key, info = best[1], {'name': clean(best[2].get('sname')), 'ip': best[2].get('ip'), 'port': best[2].get('port')}
+        else:
+            hit = next((p for p in profiles.values() if p.get('ip') and overlap(mods, p.get('mods', [])) >= .6), None)
+            if not hit:
+                maps = [p for p in profiles.values() if p.get('ip') and core.mod_key(str(p.get('map', '')).split('/levels/')[-1].split('/')[0]) in mods]
+                hit = maps[0] if len(maps) == 1 else None
+            if hit: key, info = hit['id'], {}
+            else:
+                same = next((p for p in profiles.values() if overlap(mods, p.get('mods', [])) >= .9), None)
+                key, info = (same['id'], {}) if same else ('joined-' + str(int(stamp)), {'name': 'Server joined ' + time.strftime('%d %b %H:%M', time.localtime(stamp))})
+        holder = 'joined-' + str(int(stamp))
+        if key != holder and not profiles.get(holder, {}).get('renamed'): profiles.pop(holder, None)
+        p = profiles.setdefault(key, {'id': key, 'seen': 0})
+        renamed = p.get('renamed')
+        p.update({k: v for k, v in info.items() if v and not (renamed and k == 'name')})
+        if stamp >= p.get('seen', 0): p['seen'], p['mods'] = stamp, mods
+    return sorted(profiles.values(), key=lambda p: (-p.get('seen', 0), p.get('name', '').lower()))
+
+class Servers:
+    def __init__(self, api):
+        self.api, self.live, self.stamp, self.busy, self.error = api, [], 0, False, ''
+        self.lock = threading.Lock()
+
+    def refresh(self, max_age=25):
+        """Fetch the public list in the background; callers always get the last copy at once."""
+        with self.lock:
+            if self.busy or time.time() - self.stamp < max_age: return
+            self.busy = True
+        def work():
+            try: self.live, self.error = fetch_list(), ''
+            except Exception as e: self.error = str(e)
+            finally: self.stamp, self.busy = time.time(), False
+        threading.Thread(target=work, daemon=True).start()
+
+    def profiles(self):
+        s = self.api.get_settings()
+        path = os.path.join(HOME, 'server_profiles.json')
+        saved = read_json(path, [])
+        favourites = read_json(os.path.join(os.path.dirname(s['vehicles']), 'settings', 'BeamMP', 'favorites.json'), []) if s['vehicles'] else []
+        out = merge_profiles(saved, log_sessions(s['launcher']) if s['launcher'] else [], favourites, self.live)
+        if out != saved:
+            os.makedirs(HOME, exist_ok=True)
+            write_whole(path, json.dumps(out, indent=1).encode('utf-8'))
+        return out
+
+    def listing(self):
+        s = self.api.get_settings()
+        try: have = {core.mod_key(f) for f in os.listdir(core.mod_folder(s['launcher'])) if f.lower().endswith('.zip')}
+        except OSError: have = set()
+        out = [{'id': p['id'], 'name': p.get('name', p['id']), 'mods': len(p.get('mods', [])), 'have': sum(m in have for m in p.get('mods', [])),
+                'custom': bool(p.get('custom')), 'address': f"{p['ip']}:{p['port']}" if p.get('ip') else ''} for p in self.profiles()]
+        return {'profiles': out, 'active': self.api._saved.get('profile', ''), 'cache': sorted(have), 'ready': bool(self.stamp)}
+
+    def status(self):
+        self.refresh()
+        active = self.api._saved.get('profile', '')
+        mine = next((p for p in self.profiles() if p['id'] == active), None) if active not in ('', ALL) else None
+        if mine is None:  # no profile picked: the server joined most recently
+            mine = next((p for p in self.profiles() if p.get('ip')), None)
+        if not mine: return {'state': 'none'}
+        entry = next((e for e in self.live if address(e) == mine['id'] or (mine.get('ip') and address(e) == f"{mine['ip']}:{mine['port']}")), None)
+        if not entry: entry = next((e for e in self.live if clean(e.get('sname')) == mine.get('name')), None)
+        base = {'name': mine.get('name'), 'address': f"{mine['ip']}:{mine['port']}" if mine.get('ip') else ''}
+        if not self.stamp: return {**base, 'state': 'loading'}
+        if not entry: return {**base, 'state': 'offline' if self.live else 'nolist', 'error': self.error}
+        players = [clean(x) for x in str(entry.get('playerslist', '')).split(';') if x.strip()]
+        return {'state': 'online', 'name': clean(entry.get('sname')), 'address': address(entry),
+                'map': str(entry.get('map', '')).strip('/').split('/')[-2 if str(entry.get('map', '')).endswith('.json') else -1].replace('_', ' '),
+                'players': int(entry.get('players') or len(players)), 'max': int(entry.get('maxplayers') or 0), 'list': players,
+                'age': int(time.time() - self.stamp), 'stale': bool(self.error)}
+
+    def save_custom(self, ident, name, mods):
+        profiles = self.profiles()
+        name = clean(name)[:80]
+        if not name: return {'error': 'Give the list a name.'}
+        p = next((p for p in profiles if p['id'] == ident), None)
+        if p is None:
+            p = {'id': 'custom-' + str(int(time.time() * 1000)), 'seen': 0}; profiles.append(p)
+        p.update(name=name, renamed=True, custom=True, mods=[core.mod_key(m) for m in mods])
+        write_whole(os.path.join(HOME, 'server_profiles.json'), json.dumps(profiles, indent=1).encode('utf-8'))
+        return {'id': p['id']}
+
 class Api:
     def __init__(self):
         self._window = None
@@ -78,16 +237,56 @@ class Api:
         self._pending, self._ticket = {}, 0
         try: self._saved = json.load(open(SETTINGS))
         except (OSError, ValueError): self._saved = {}
+        self._servers, self._full = Servers(self), False
 
     def get_settings(self):
         found = detect()
         return {k: self._saved.get(k) or found[k] for k in found}
 
     def save_settings(self, s):
-        self._saved = {k: str(v).strip() for k, v in s.items() if k in ('vehicles', 'launcher', 'content') and str(v).strip()}
-        os.makedirs(HOME, exist_ok=True)
-        json.dump(self._saved, open(SETTINGS, 'w'))
+        keep = {k: v for k, v in self._saved.items() if k == 'profile'}
+        self._saved = {**keep, **{k: str(v).strip() for k, v in s.items() if k in ('vehicles', 'launcher', 'content') and str(v).strip()}}
+        self._remember()
         return self.get_settings()
+
+    def _remember(self):
+        os.makedirs(HOME, exist_ok=True)
+        write_whole(SETTINGS, json.dumps(self._saved).encode('utf-8'))
+
+    # ---- servers ----
+    def servers(self):
+        self._servers.refresh(); return self._servers.listing()
+    def server_status(self):
+        try: return self._servers.status()
+        except Exception as e: return {**self._failed(e), 'state': 'nolist'}
+    def save_server_list(self, ident, name, mods): return self._servers.save_custom(str(ident), name, [str(m) for m in mods])
+
+    def use_profile(self, ident):
+        """Switch the car list to one server's mods; each server's database is kept once built."""
+        with self._lock:
+            if self._status.get('running'): return {'error': 'A scan is already running.'}
+            self._status = {'running': True, 'done': 0, 'total': 1, 'text': 'Starting'}
+        threading.Thread(target=self._sync, args=(str(ident), False), daemon=True).start()
+        return {}
+
+    def _want(self, ident):
+        if ident == ALL: return 'all'
+        if not ident: return None
+        p = next((p for p in self._servers.profiles() if p['id'] == ident), None)
+        if not p or not p.get('mods'): raise RuntimeError('No mod list is known for this server yet. Join it once, or make a custom list.')
+        return p['mods']
+
+    def launch_beammp(self):
+        exe = os.path.join(self.get_settings()['launcher'] or '', 'BeamMP-Launcher.exe')
+        if not os.path.isfile(exe): return {'error': 'BeamMP-Launcher.exe not found. Check the folder in Settings.'}
+        os.startfile(exe, cwd=os.path.dirname(exe))
+        return {}
+
+    def fullscreen(self, on=None):
+        if on is None: on = not self._full
+        if bool(on) != self._full and self._window:
+            self._window.toggle_fullscreen(); self._full = bool(on)
+        return self._full
 
     def browse(self):
         import webview
@@ -122,10 +321,10 @@ class Api:
             if os.path.exists(path) and not overwrite: return {'exists': True, 'name': name}
             json.loads(text)
             os.makedirs(d, exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as f: f.write(text)
+            write_whole(path, text.encode('utf-8'))
             pic = os.path.join(d, name + '.jpg')
             if img and img.startswith('data:image/jpeg;base64,') and not os.path.exists(pic):
-                with open(pic, 'wb') as f: f.write(base64.b64decode(img.split(',', 1)[1]))
+                write_whole(pic, base64.b64decode(img.split(',', 1)[1]))
             return {'path': path, 'name': name}
         except Exception as e:
             return {'error': str(e)}
@@ -136,18 +335,30 @@ class Api:
             self._status = {'running': True, 'done': 0, 'total': 1, 'text': 'Starting'}
         threading.Thread(target=self._sync, daemon=True).start()
 
-    def _sync(self):
+    def _sync(self, profile=None, rescan=True):
         new, live, old = (os.path.join(HOME, 'web', x) for x in ('data_new', 'data', 'data_old'))
         try:
             s = self.get_settings()
             if not s['launcher']: raise RuntimeError('BeamMP launcher folder not found. Set it in Settings.')
             def step(done, total, text): self._status = {'running': True, 'done': done, 'total': total, 'text': text}
-            result = core.build(s['launcher'], s['content'], new, step)
+            ident = self._saved.get('profile', '') if profile is None else profile
+            want = self._want(ident)
+            store = os.path.join(HOME, 'servers', hashlib.sha1(json.dumps([ident, want], sort_keys=True).encode()).hexdigest()[:16])
+            shutil.rmtree(new, ignore_errors=True)
+            if not rescan and os.path.isfile(os.path.join(store, 'result.json')):
+                shutil.copytree(os.path.join(store, 'data'), new, copy_function=shutil.copyfile)
+                result = read_json(os.path.join(store, 'result.json'), {})
+            else:
+                result = core.build(s['launcher'], s['content'], new, step, want)
+                shutil.rmtree(store, ignore_errors=True)
+                shutil.copytree(new, os.path.join(store, 'data'), copy_function=shutil.copyfile)
+                write_whole(os.path.join(store, 'result.json'), json.dumps(result).encode('utf-8'))
             shutil.rmtree(old, ignore_errors=True)
             if os.path.isdir(live): os.rename(live, old)
             os.rename(new, live)
             shutil.rmtree(old, ignore_errors=True)
             open(os.path.join(HOME, 'synced'), 'w').close()
+            self._saved['profile'] = ident; self._remember()
             try:
                 with self._lock3d:
                     self._models_key = None
@@ -164,15 +375,19 @@ class Api:
 
     def _open_models(self):
         s = self.get_settings()
-        key = (s['launcher'], s['content'])
+        want = self._want(self._saved.get('profile', ''))
+        key = (s['launcher'], s['content'], json.dumps(want))
         if self._models_key != key:
-            self._models = core.Models(*key, os.path.join(HOME, 'cache3d'))
+            self._models = core.Models(s['launcher'], s['content'], os.path.join(HOME, 'cache3d'), want)
             self._models_key = key
         return self._models
 
     def _step(self, text): self._text3d = text
 
+    def log_error(self, text): crash_log('page: ' + str(text)[:4000])
+
     def _failed(self, e):
+        crash_log(traceback.format_exc())
         os.makedirs(HOME, exist_ok=True)
         open(os.path.join(HOME, 'error.log'), 'w').write(traceback.format_exc())
         return {'error': str(e)}
@@ -186,14 +401,16 @@ class Api:
                 finally: self._text3d = ''
         threading.Thread(target=work, daemon=True).start()
 
-    def car3d(self, model, mods, tree, variables=None):
+    def car3d(self, model, mods, tree, variables=None, have=None):
         with self._lock3d:
             try:
                 out = self._open_models().load(str(model), [str(m) for m in mods], [[str(a), str(b)] for a, b in tree], self._step,
                                                {str(k): float(v) for k, v in (variables or {}).items() if isinstance(v, (int, float))})
                 # the meshes are collected in small pieces, so no single huge message reaches the page
                 self._ticket += 1
-                self._pending[self._ticket] = out.pop('meshes')
+                meshes, skip = out.pop('meshes'), {str(n) for n in have or []}
+                out['kept'] = [n for n in meshes if n in skip]
+                self._pending[self._ticket] = {n: m for n, m in meshes.items() if n not in skip}
                 for old in [t for t in self._pending if t <= self._ticket - 3]: del self._pending[old]
                 return {**out, 'ticket': self._ticket, 'names': list(self._pending[self._ticket])}
             except Exception as e:
@@ -243,6 +460,44 @@ def prepare():
         shutil.copytree(bundled, live, copy_function=shutil.copyfile)
     return os.path.join(web, 'index.html')
 
+def default_tree(car, common):
+    """The parts a car's default config fits, as [slot path, part name] pairs."""
+    pool = {**common, **car['parts']}
+    config = car['configs'].get(car['default']) or next(iter(car['configs'].values()), {'pc': {}})
+    fitted = dict(config['pc'].get('parts') or {})
+    def flatten(node):
+        for ident, child in (node.get('children') or {}).items():
+            fitted[child.get('path') or ident] = child.get('chosenPartName') or ''
+            flatten(child)
+    flatten(config['pc'].get('partsTree') or {})
+    out = [['/', car['main']]]
+    def walk(name, path, depth):
+        for slot in pool[name].get('s', []):
+            full = path + slot[0] + '/'
+            part = fitted.get(full, fitted.get(slot[0], slot[3]))
+            if part in pool and depth < 14:
+                out.append([full, part]); walk(part, full, depth + 1)
+    walk(car['main'], '/', 0)
+    return out
+
+def check_cars(api, count=10):
+    """Load modded cars for real and make sure each one has a body, not just wheels."""
+    data = os.path.join(HOME, 'web', 'data')
+    def script(*path):
+        with open(os.path.join(data, *path), encoding='utf-8') as f: return json.loads(f.read().split('=', 1)[1].rstrip(';\n'))
+    try:
+        cars, common = script('index.js')['cars'], script('common.js')
+    except (OSError, ValueError, IndexError) as e: return {'error': str(e)}
+    out = {}
+    for info in sorted(cars, key=lambda c: c['base'])[:count]:
+        try:
+            tree = default_tree(script('cars', info['file'] + '.js'), common)
+            r = api.car3d(info['model'], info['mods'], tree)
+            out[info['model']] = r.get('error') or {'pieces': len(r['instances']), 'body': r['body'], 'missing': r['missing']}
+            api._pending.clear()
+        except Exception as e: out[info['model']] = str(e)
+    return out
+
 def selftest(out):
     """Used when building: check the bundle without opening a window."""
     api = Api()
@@ -260,6 +515,8 @@ def selftest(out):
     except Exception as e: report['cdae'] = str(e)
     report['formula'] = core.evaluate('$=case($a == nil, $b+0.26, $a)', {'$b': 0.01})
     report['version'] = VERSION
+    if report['settings']['launcher'] and report['settings']['content']:
+        report['cars'] = check_cars(api)
     if '--update' in sys.argv:
         updater.URL = os.environ['HBT_TEST_URL']
         report['check'] = api.check_update()
@@ -276,6 +533,7 @@ def sharp():
 
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == '--selftest': return selftest(sys.argv[2])
+    watch()
     sharp()
     import webview
     api = Api()

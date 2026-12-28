@@ -123,7 +123,8 @@ function buildConfig(){const parts={...base.parts};
  for(const sl of slots){if(picked[sl.full]===undefined||sl.now===sl.was)continue;
   const dup=slots.filter(x=>x.id===sl.id).length>1;
   if(sl.full in parts)parts[sl.full]=sl.now;else if(dup)parts[sl.full]=sl.now;else parts[sl.id]=sl.now}
- const pc={...base.pc,format:2,model:car.model,mainPartName:car.main,parts,vars:{...base.vars,...vars}};delete pc.partsTree;if(V3.paints)pc.paints=V3.paints;delete pc.Configuration;return pc}
+ const pc={...base.pc,format:2,model:car.model,mainPartName:car.main,parts,vars:{...base.vars,...vars}};delete pc.partsTree;if(V3.paints)pc.paints=V3.paints;delete pc.Configuration;
+ delete pc.hbtServer;if(typeof profileName==='function'&&profileName())pc.hbtServer=profileName().name;return pc}
 
 const idb=(mode,fn)=>new Promise((ok,no)=>{const r=indexedDB.open('beamtuner',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onerror=()=>no(r.error);r.onsuccess=()=>{const q=fn(r.result.transaction('k',mode).objectStore('k'));q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)}});
 let dir;

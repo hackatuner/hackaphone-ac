@@ -6,7 +6,7 @@ import xml.etree.ElementTree
 import zstandard  # unpacks BeamNG's compiled .cdae models
 import updater
 
-BUILT = 4
+BUILT = 5
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)

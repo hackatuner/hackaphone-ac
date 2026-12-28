@@ -2,7 +2,9 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hacka Beam Tune</title>
 <style>/*FONTS*/
 /*STYLE*/</style></head><body>
-<header><b class="brand">HACKA<span>BEAM</span>TUNE</b><i>GARAGE STUDIO</i><span id="status" class="dim"></span><button id="update" class="go" hidden></button><button id="sync" hidden>Rescan / Sync Server Mods</button><button id="gear" hidden>Settings</button></header>
+<header><b class="brand">HACKA<span>BEAM</span>TUNE</b><i>GARAGE STUDIO</i><span id="status" class="dim"></span><button id="online" hidden title="Players on your server"><i class="dot"></i><span>Players Online</span></button><select id="profile" title="Server Profile" hidden></select><button id="lists" hidden title="Create or edit a custom server list">Server Lists</button><button id="update" class="go" hidden></button><button id="sync" hidden>Rescan / Sync Server Mods</button><button id="gear" hidden>Settings</button><button id="fs" hidden title="Fullscreen (F11)">⛶ Fullscreen</button></header>
+<dialog id="listdlg"></dialog>
+<div id="players" hidden><div class="phead"><h3 id="pname"></h3><b id="pcount"></b><button id="pclose">Close</button></div><small id="pinfo"></small><div class="bar"><button id="launch" class="go">Launch BeamMP &amp; Join</button><button id="copyip">Copy IP:Port</button><button id="share">Share .pc Config</button></div><small id="pnote"></small><input id="pq" class="search" placeholder="Find a friend…"><div id="plist"></div></div>
 <dialog id="dlg"><h3>Folders</h3><div id="paths"></div><div class="bar"><button id="savepaths" class="go">Save</button><button onclick="dlg.close()">Cancel</button></div></dialog>
 <dialog id="gal"><div class="bar"><h3 id="galtitle"></h3><input id="galq" placeholder="Search these parts…"><button onclick="gal.close()">Close</button></div><div id="galgrid"></div></dialog>
 <aside><input id="q" class="search" placeholder="Search cars or mods"><div id="count" class="dim"></div><div id="list"></div></aside>
@@ -14,15 +16,17 @@
   <div class="hud tools"><button id="spin" title="Turn the car slowly">Spin</button><button id="glow" class="on" title="Highlight the parts you changed">Highlight</button><button id="full">Full view</button></div>
   <div class="hud garage" title="Garage Environment"><button data-env="showroom" class="on">Carbon Showroom</button><button data-env="tunnel">Tokyo Tunnel</button><button data-env="dyno">Dyno Bay</button><button data-env="studio">White Studio</button></div>
   <div id="failure" hidden></div>
+  <div id="photocard" hidden></div>
   <div class="hud foot"><span id="stance"></span><span id="msg3d"></span></div>
  </div>
  <div id="rig">
-  <div class="pedals"><div id="brake" class="pedal"><i></i><b>BRAKE</b><small>S / ↓</small></div><div id="gas" class="pedal"><i></i><b>THROTTLE</b><small>W / ↑</small></div></div>
+  <small id="audionote">Press a pedal for sound</small><div class="pedals"><div id="brake" class="pedal"><i></i><b>BRAKE</b><small>S / ↓</small></div><div id="gas" class="pedal"><i></i><b>THROTTLE</b><small>W / ↑</small></div></div>
   <canvas id="tach"></canvas>
   <div class="switches"><button id="two">2-Step</button><button id="auto">Auto-Rev</button><button id="mute" class="on">Sound on</button><select id="tone" title="Exhaust Tone"></select><select id="engine" title="Engine note"></select><div id="tags"></div></div>
  </div>
  <div id="dynobox"><div class="dynohead"><h3>Dyno</h3><button id="pull">Run Dyno Pull</button><button id="endure">Endurance Load Test</button><small id="peaks">Estimate</small></div><div id="gauges"></div><canvas id="dyno"></canvas></div>
 </section>
+<div id="toast" hidden><span>Something went wrong. It was saved to the crash log.</span><button id="recover" class="go">Recover &amp; Reset View</button><button id="dismiss">Dismiss</button></div>
 <script src="data/index.js"></script><script src="data/common.js"></script>
 <script>/*SHOWROOM*/</script>
 <script>/*APP*/</script>

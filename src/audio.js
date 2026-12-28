@@ -6,11 +6,11 @@ class Engine extends AudioWorkletProcessor {
   }
   constructor() {
     super();
-    this.phase = 0; this.voices = []; this.lp = 0; this.dc = 0; this.prev = 0; this.air = 0;
+    this.phase = 0; this.va = new Float64Array(96); this.vt = new Int32Array(96); this.vf = new Float64Array(96); this.head = 0; this.lp = 0; this.dc = 0; this.prev = 0; this.air = 0;
     this.set({ angles: [0, 180, 360, 540], weights: [1, 1, 1, 1], tone: 1, scream: .04, intake: .5 });
     this.port.onmessage = (e) => this.set(e.data);
   }
-  set(c) { this.cfg = c; this.next = 0; this.phase = 0; this.voices = []; }
+  set(c) { this.cfg = c; this.next = 0; this.phase = 0; this.va.fill(0); }
   process(_, outputs, p) {
     const out = outputs[0][0], rpm = p.rpm[0], load = p.load[0], cut = p.cut[0] > .5, c = this.cfg;
     const step = rpm / 60 * 360 / sampleRate;            // crank degrees per sample
@@ -22,16 +22,18 @@ class Engine extends AudioWorkletProcessor {
       if (this.phase >= 720) { this.phase -= 720; this.next = 0; }
       while (this.next < c.angles.length && this.phase >= c.angles[this.next]) {
         const k = this.next++;
-        if (!cut) this.voices.push({ a: c.weights[k] * (.45 + load * .75) * (.93 + Math.random() * .14), t: 0, f: (58 + rpm * .021) / c.tone * (k % 2 ? 1.012 : 1) });
+        if (cut) continue;
+        const h = this.head = (this.head + 1) % 96;      // a fixed ring of pulses, the oldest is reused
+        this.va[h] = c.weights[k] * (.45 + load * .75) * (.93 + Math.random() * .14); this.vt[h] = 0; this.vf[h] = (58 + rpm * .021) / c.tone * (k % 2 ? 1.012 : 1);
       }
-      if (this.voices.length > 96) this.voices.splice(0, this.voices.length - 96);
       let v = 0, firing = 0;
-      for (let j = this.voices.length - 1; j >= 0; j--) {
-        const x = this.voices[j], w = 2 * Math.PI * x.f * x.t / sampleRate;
-        const edge = Math.min(1, x.t / 40);              // no click at the start of a pulse
-        v += x.a * edge * (Math.sin(w) + .42 * Math.sin(2 * w) + .2 * Math.sin(3 * w) + c.scream * Math.sin(5 * w));
-        firing += x.a; x.a *= decay; x.t++;
-        if (x.a < .004) this.voices.splice(j, 1);
+      for (let j = 0; j < 96; j++) {
+        const a = this.va[j];
+        if (a < .004) continue;
+        const t = this.vt[j]++, w = 2 * Math.PI * this.vf[j] * t / sampleRate;
+        const edge = Math.min(1, t / 40);                // no click at the start of a pulse
+        v += a * edge * (Math.sin(w) + .42 * Math.sin(2 * w) + .2 * Math.sin(3 * w) + c.scream * Math.sin(5 * w));
+        firing += a; this.va[j] = a * decay;
       }
       // breathing noise that opens with the throttle and pulses with the firing order
       this.air += ((Math.random() * 2 - 1) - this.air) * .12;
@@ -96,6 +98,11 @@ window.EngineAudio = class {
     const filter = ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.Q.value = 6; this.whine.g.disconnect(); this.whine.g.connect(filter); filter.connect(master);
     this.whineFilter = filter;
     const rush = ctx.createBufferSource(); rush.buffer = noise; rush.loop = true;
+    // pops, blow-off, thumps and steam all reuse these few nodes for the life of the app
+    const channel = (source, type, f, q = 1) => { const x = ctx.createBiquadFilter(), g = ctx.createGain(); x.type = type; x.frequency.value = f; x.Q.value = q; g.gain.value = 0; source.connect(x); x.connect(g); g.connect(master); return { f: x, g }; };
+    this.popper = channel(rush, 'bandpass', 300); this.valve = channel(rush, 'bandpass', 2500, 2.4);
+    this.bang = channel(rush, 'lowpass', 900); this.steam = channel(rush, 'highpass', 3200);
+    const low = ctx.createOscillator(), lowGain = ctx.createGain(); lowGain.gain.value = 0; low.connect(lowGain); lowGain.connect(master); low.start(); this.low = { o: low, g: lowGain };
     this.air = ctx.createBiquadFilter(); this.air.type = 'bandpass'; this.air.Q.value = 14;
     this.airGain = ctx.createGain(); this.airGain.gain.value = 0;
     rush.connect(this.air); this.air.connect(this.airGain); this.airGain.connect(master); rush.start();
@@ -109,6 +116,12 @@ window.EngineAudio = class {
       const level = ctx.createGain(); level.gain.value = .5;
       node.connect(floor); floor.connect(body); body.connect(formant); formant.connect(rasp); rasp.connect(low1); low1.connect(warm); warm.connect(low2); low2.connect(level); level.connect(master);
       this.setTone(this.tone);
+    }).catch((e) => {
+      // no worklet on this machine: a plain oscillator still gives an engine note that follows the revs
+      this.simple = ctx.createOscillator(); this.simple.type = 'sawtooth';
+      const f = ctx.createBiquadFilter(), g = ctx.createGain(); f.type = 'lowpass'; f.frequency.value = 900; g.gain.value = .25;
+      this.simple.connect(f); f.connect(g); g.connect(master); this.simple.start();
+      console.warn('engine worklet failed: ' + e);
     });
     return this.ready;
   }
@@ -127,10 +140,13 @@ window.EngineAudio = class {
   setMuted(m) { this.muted = m; }
 
   update(rpm, throttle, boost, cut) {
-    if (!this.node) return;
-    const t = this.ctx.currentTime, set = (p, v, k = .025) => p.setTargetAtTime(v, t, k);
+    if (!this.node && !this.simple) return;
+    if (!Number.isFinite(rpm) || !Number.isFinite(throttle)) return;
+    if (!Number.isFinite(boost)) boost = 0;
+    const t = this.ctx.currentTime, set = (p, v, k = .025) => { if (Number.isFinite(v)) p.setTargetAtTime(v, t, k); };
     const electric = this.kind === 'Electric';
     set(this.master.gain, this.muted ? 0 : .75, .05);
+    if (this.simple) { set(this.simple.frequency, Math.max(20, rpm / 60 * (ENGINES[this.kind].cyl || 2) / 2)); return; }
     set(this.node.parameters.get('rpm'), rpm, .012);
     set(this.node.parameters.get('load'), throttle);
     this.node.parameters.get('cut').setValueAtTime(cut ? 1 : 0, t);
@@ -149,43 +165,40 @@ window.EngineAudio = class {
     set(this.motor.g.gain, electric ? .04 + throttle * .08 : 0);
   }
 
-  burst(freq, q, length, volume, flutter) {
-    if (!this.node || this.muted) return;
-    const ctx = this.ctx, t = ctx.currentTime, src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
-    src.buffer = this.noise; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
-    g.gain.setValueAtTime(volume, t);
+  burst(channel, freq, q, length, volume, flutter) {
+    if (!this.popper || this.muted || !Number.isFinite(freq + volume + length)) return;
+    const t = this.ctx.currentTime, { f, g } = channel;
+    f.frequency.setValueAtTime(freq, t); f.Q.setValueAtTime(q, t);
+    g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(volume, t);
     if (flutter) for (let i = 0; i < 9; i++) { g.gain.setValueAtTime(volume * (1 - i / 10), t + i * .045); g.gain.exponentialRampToValueAtTime(.002, t + i * .045 + .035); }
     else g.gain.exponentialRampToValueAtTime(.001, t + length);
-    src.connect(f); f.connect(g); g.connect(this.master); src.start(t, Math.random()); src.stop(t + (flutter ? .45 : length));
+    g.gain.setValueAtTime(0, t + (flutter ? .45 : length) + .005);
   }
   blowOff(boost) {
-    if (boost > 7) this.burst(boost > 17 ? 1900 : 2500, 2.4, .5, Math.min(.55, .15 + boost * .012), true);   // stututu
-    else this.burst(3000, 1.1, .34, Math.min(.4, .12 + boost * .012));
+    if (boost > 7) this.burst(this.valve, boost > 17 ? 1900 : 2500, 2.4, .5, Math.min(.55, .15 + boost * .012), true);   // stututu
+    else this.burst(this.valve, 3000, 1.1, .34, Math.min(.4, .12 + boost * .012));
   }
-  pop() { this.burst(140 + Math.random() * 420, 1, .08 + Math.random() * .07, .6 + Math.random() * .5); }
+  pop() { this.burst(this.popper, 140 + Math.random() * 420, 1, .08 + Math.random() * .07, .6 + Math.random() * .5); }
 
+  // a rise and fall on a node that is already running
+  shape(gain, at, volume, attack, length) {
+    gain.setValueAtTime(.001, at); gain.exponentialRampToValueAtTime(volume, at + attack); gain.exponentialRampToValueAtTime(.001, at + length); gain.setValueAtTime(0, at + length + .001);
+  }
   // one low thump: used for rod knock and the case letting go
   thump(at, from, to, volume, length) {
-    const ctx = this.ctx, o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.setValueAtTime(from, at); o.frequency.exponentialRampToValueAtTime(to, at + length);
-    g.gain.setValueAtTime(.001, at); g.gain.exponentialRampToValueAtTime(volume, at + .004); g.gain.exponentialRampToValueAtTime(.001, at + length);
-    o.connect(g); g.connect(this.master); o.start(at); o.stop(at + length);
+    this.low.o.frequency.setValueAtTime(from, at); this.low.o.frequency.exponentialRampToValueAtTime(to, at + length);
+    this.shape(this.low.g.gain, at, volume, .004, length);
   }
   // rod knock, then the bang, then steam
   failure() {
     if (!this.node || this.muted) return;
-    const ctx = this.ctx, t = ctx.currentTime;
+    const t = this.ctx.currentTime;
     this.master.gain.setTargetAtTime(.8, t, .02);
     this.node.parameters.get('cut').setValueAtTime(1, t);
+    for (const x of [this.low.g.gain, this.bang.g.gain, this.steam.g.gain]) x.cancelScheduledValues(t);
     [0, .17, .32, .45, .56].forEach((d, i) => this.thump(t + d, 190, 55, .35 + i * .09, .11));
     this.thump(t + .72, 110, 26, 1.1, .7);
-    const noise = (at, type, f, volume, length) => {
-      const src = ctx.createBufferSource(), flt = ctx.createBiquadFilter(), g = ctx.createGain();
-      src.buffer = this.noise; src.loop = true; flt.type = type; flt.frequency.value = f;
-      g.gain.setValueAtTime(.001, at); g.gain.exponentialRampToValueAtTime(volume, at + .03); g.gain.exponentialRampToValueAtTime(.001, at + length);
-      src.connect(flt); flt.connect(g); g.connect(this.master); src.start(at); src.stop(at + length);
-    };
-    noise(t + .72, 'lowpass', 900, .8, .45);
-    noise(t + .95, 'highpass', 3200, .22, 3.2);
+    this.shape(this.bang.g.gain, t + .72, .8, .03, .45);
+    this.shape(this.steam.g.gain, t + .95, .22, .03, 3.2);
   }
 };

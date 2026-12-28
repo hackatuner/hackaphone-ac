@@ -1,7 +1,11 @@
 """Build the tuner database from the server's mods and the base game."""
-import json, zipfile, re, os, io, base64, collections, glob, shutil
+import json, zipfile, re, os, io, base64, collections, glob, shutil, time
 
 TOK = re.compile(r'//[^\n]*|/\*.*?\*/|("(?:[^"\\]|\\.)*")|([{}\[\]:])|([^\s,{}\[\]:"/]+)', re.S)
+
+def _text(raw):
+    try: return raw.decode('utf-8-sig')
+    except UnicodeDecodeError: return raw.decode('latin-1')
 
 def jload(text):
     """Forgiving parser for BeamNG's JSON (comments, missing or extra commas)."""
@@ -130,18 +134,34 @@ def thumb(data, size=(360, 203)):
     except Exception:
         return None
 
-def server_mods(launcher):
-    """The mod list the server sent on the last join, matched to cached files."""
+def mod_key(name):
+    """A mod's name without ".zip" and the launcher's hash suffixes, for comparing lists."""
+    name = re.sub(r'\.zip$', '', os.path.basename(str(name).strip()), flags=re.I)
+    return re.sub(r'(-[0-9a-f]{8})+$', '', name).lower()
+
+def mod_folder(launcher):
+    cache_dir = 'Resources'
+    try: cache_dir = json.load(open(os.path.join(launcher, 'Launcher.cfg'))).get('CachingDirectory', cache_dir)
+    except (OSError, ValueError): pass
+    return cache_dir if os.path.isabs(cache_dir) else os.path.join(launcher, cache_dir)
+
+def server_mods(launcher, want=None):
+    """Cached mod files for a server: the last one joined, a list of mod names, or 'all'."""
+    cache_dir = mod_folder(launcher)
+    if want is not None:
+        try: files = [f for f in os.listdir(cache_dir) if f.lower().endswith('.zip')]
+        except OSError: raise RuntimeError('Mod folder not found: ' + cache_dir)
+        newest = {}
+        for f in sorted(files, key=lambda f: os.path.getmtime(os.path.join(cache_dir, f))): newest[mod_key(f)] = f
+        keys = list(newest) if want == 'all' else list(dict.fromkeys(mod_key(n) for n in want))
+        found = [(re.sub(r'(-[0-9a-f]{8})?\.zip$', '', newest[k]), os.path.join(cache_dir, newest[k])) for k in keys if k in newest]
+        return found, [k for k in keys if k not in newest], time.strftime('%d/%m/%Y')
     log = os.path.join(launcher, 'Launcher.log')
     try: lines = [x for x in open(log, errors='replace') if 'Mod info:' in x]
     except OSError: raise RuntimeError('No Launcher.log in ' + launcher)
     if not lines:
         raise RuntimeError('The launcher log has no mod list. Join the server once, then rescan.')
     mods = json.loads(lines[-1].split('Mod info:', 1)[1])
-    cache_dir = 'Resources'
-    try: cache_dir = json.load(open(os.path.join(launcher, 'Launcher.cfg'))).get('CachingDirectory', cache_dir)
-    except (OSError, ValueError): pass
-    if not os.path.isabs(cache_dir): cache_dir = os.path.join(launcher, cache_dir)
     try: cache = os.listdir(cache_dir)
     except OSError: raise RuntimeError('Mod folder not found: ' + cache_dir)
     found, missing = [], []
@@ -152,8 +172,8 @@ def server_mods(launcher):
         else: missing.append(name)
     return found, missing, lines[-1][1:11]
 
-def build(launcher, content, out, progress=lambda done, total, text: None):
-    mods, missing, when = server_mods(launcher)
+def build(launcher, content, out, progress=lambda done, total, text: None, want=None):
+    mods, missing, when = server_mods(launcher, want)
     base_zips = sorted(glob.glob(os.path.join(glob.escape(content), '*.zip')))
     if not any(os.path.basename(z).lower() == 'common.zip' for z in base_zips):
         raise RuntimeError('common.zip not found. Point "Game vehicles folder" at BeamNG.drive\\content\\vehicles.')
@@ -171,7 +191,7 @@ def build(launcher, content, out, progress=lambda done, total, text: None):
             try:
                 if not (e.endswith('.jbeam') or e.endswith('.pc') and '/' not in rest or e == 'info.json'): continue
                 if z.getinfo(n).file_size > 30_000_000: raise ValueError('file too large')
-                d = jload(z.read(n).decode('utf-8-sig', 'replace'))
+                d = jload(_text(z.read(n)))
                 if e.endswith('.jbeam'):
                     for k, p in d.items():
                         if isinstance(p, dict) and 'slotType' in p:
@@ -253,7 +273,7 @@ def build(launcher, content, out, progress=lambda done, total, text: None):
         js(os.path.join(out, 'cars', fn + '.js'), 'window.CAR',
            {'model': v, 'main': main, 'parts': {k: parts[v][k] for k in seen if k in parts[v]},
             'common': shared, 'configs': cfg[v], 'default': i.get('default_pc')})
-        index.append({'model': v, 'file': fn, 'name': name, 'img': img, 'base': v in base_models,
+        index.append({'model': v, 'file': fn, 'name': name, 'img': img, 'base': v in base_models, 'brand': i.get('Brand') if isinstance(i.get('Brand'), str) else '',
                       'mods': sorted(modded[v]), 'n': len(cfg[v])})
     if not index: raise RuntimeError('No cars found in the server mods.')
     js(os.path.join(out, 'common.js'), 'window.COMMON', {k: common[k] for k in used})
@@ -321,23 +341,27 @@ def _expression(node, env):
         return _FUNCTIONS[node.func.id](*map(zero, args))
     raise ValueError('unsupported formula')
 
+def formula(value, variables):
+    """The value of a BeamNG "$=..." formula (a number or a piece name), or None if unsupported."""
+    text = str(value)
+    text = text[2:] if text[:2] in ('$=', '$+') else text
+    if len(text) > 400: return None
+    env = {'nil': None, 'true': True, 'false': False}
+    def name(m):
+        key = 'v_' + m[1].replace('.', '_')
+        env[key] = variables.get('$' + m[1])
+        return key
+    text = re.sub(r'\$([A-Za-z_][\w.]*)', name, text).replace('~=', '!=').replace('^', '**')
+    try: return _expression(ast.parse(text.strip(), mode='eval').body, env)
+    except Exception: return None
+
 def evaluate(value, variables):
     """A number, or a BeamNG formula such as "$=case($trackwidth_F == nil, $trackoffset_F+0.26, $trackwidth_F)".
     Anything unsupported counts as 0."""
     if num(value): return value
-    text = str(value)
-    text = text[2:] if text[:2] in ('$=', '$+') else text
-    if len(text) > 300: return 0
-    env = {'nil': None, 'true': True, 'false': False}
-    def name(m):
-        key = 'v_' + m[1]
-        env[key] = variables.get('$' + m[1])
-        return key
-    text = re.sub(r'\$(\w+)', name, text).replace('~=', '!=').replace('^', '**')
-    try:
-        out = _expression(ast.parse(text.strip(), mode='eval').body, env)
-        return float(out) if out is not None and math.isfinite(out) else 0
-    except Exception: return 0
+    out = formula(value, variables)
+    try: return float(out) if out is not None and math.isfinite(out) else 0
+    except (TypeError, ValueError): return 0
 
 # numbers the dyno and the assistant read straight from the fitted parts
 LIMIT_KEYS = ('maxRPM', 'maxTorqueRating', 'maxOverTorqueDamage', 'maxPhysicalRPM', 'cylinderWallTemperatureDamageThreshold',
@@ -366,44 +390,27 @@ def _jbeam_index(path):
         for n in z.namelist():
             r = re.match(r'vehicles/([^/]+)/.*\.jbeam$', n, re.I)
             if not r or z.getinfo(n).file_size > 30_000_000: continue
-            try: data = jload(z.read(n).decode('utf-8-sig', 'replace'))
+            try: data = jload(_text(z.read(n)))
             except Exception: continue
             if not isinstance(data, dict): continue
             for name, p in data.items():
                 if not isinstance(p, dict) or 'slotType' not in p: continue
-                flex, state = [], {}
-                for row in p.get('flexbodies') or []:
-                    if isinstance(row, dict): state.update(row)
-                    elif isinstance(row, list) and row and isinstance(row[0], str) and row[0] != 'mesh':
-                        o = dict(state)
-                        for x in row[1:]:
-                            if isinstance(x, dict): o.update(x)
-                        flex.append([row[0], _xyz(o.get('pos'), [0, 0, 0]), _xyz(o.get('rot'), [0, 0, 0]), _xyz(o.get('scale'), [1, 1, 1])])
-                offsets = {}
-                for key, col in (('slots', 0), ('slots2', 0)):
-                    for row in rows(p.get(key)):
-                        if isinstance(row, list) and row:
-                            for x in row[1:]:
-                                if isinstance(x, dict) and 'nodeOffset' in x: offsets[str(row[col])] = _xyz(x['nodeOffset'], [0, 0, 0])
-                out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets, 'x': _limits(name, p)}
-    return out
-
-def _dae_names(path):
-    """mesh name -> the .dae file inside the zip that holds it."""
-    out = {}
-    with zipfile.ZipFile(path) as z:
-        for n in z.namelist():
-            if n.lower().endswith('.dae'):
-                try: data = z.read(n)
-                except Exception: continue
-                for m in re.finditer(rb'<node\b[^>]*?\sname="([^"]+)"', data):
-                    out.setdefault(m[1].decode('utf-8', 'replace'), n)
-        # compiled models fill in whatever the .dae files don't have
-        for n in z.namelist():
-            if n.lower().endswith('.cdae'):
                 try:
-                    header, _ = _cdae_header(z.read(n))
-                    for name in (header or {}).get('objectNames', []): out.setdefault(name, n)
+                    flex, state = [], {}
+                    for row in p.get('flexbodies') or []:
+                        if isinstance(row, dict): state.update(row)
+                        elif isinstance(row, list) and row and isinstance(row[0], str) and row[0] != 'mesh':
+                            o = dict(state)
+                            for x in row[1:]:
+                                if isinstance(x, dict): o.update(x)
+                            flex.append([row[0], _xyz(o.get('pos'), [0, 0, 0]), _xyz(o.get('rot'), [0, 0, 0]), _xyz(o.get('scale'), [1, 1, 1])])
+                    offsets = {}
+                    for key, col in (('slots', 0), ('slots2', 0)):
+                        for row in rows(p.get(key)):
+                            if isinstance(row, list) and row:
+                                for x in row[1:]:
+                                    if isinstance(x, dict) and 'nodeOffset' in x: offsets[str(row[col])] = _xyz(x['nodeOffset'], [0, 0, 0])
+                    out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets, 'x': _limits(name, p)}
                 except Exception: continue
     return out
 
@@ -474,31 +481,9 @@ def _read_cdae(data, wanted):
     for _ in range(11): r.vector()  # animation tracks, object states, triggers, details
     names = [r.next() for _ in range(r.next())]
 
-    def placement(n):
-        """4x4 matrix that moves a node's vertices into the car."""
-        m = IDENTITY
-        for _ in range(64):
-            if n < 0: break
-            x, y, z, w = (v / 32767 for v in rotations[n * 4:n * 4 + 4])
-            k = 2 / ((x*x + y*y + z*z + w*w) or 1)
-            t = translations[n * 3:n * 3 + 3]
-            # Torque quaternions turn the other way round from the usual textbook form
-            local = [1-k*(y*y+z*z), k*(x*y+z*w), k*(x*z-y*w), t[0],
-                     k*(x*y-z*w), 1-k*(x*x+z*z), k*(y*z+x*w), t[1],
-                     k*(x*z+y*w), k*(y*z-x*w), 1-k*(x*x+y*y), t[2], 0, 0, 0, 1]
-            m = _mat_mul(local, m)
-            n = nodes[n * 5 + 1]
-        return m
+    mesh_owner = _owners(nodes, objects, names, wanted)
 
-    mesh_owner = {}
-    for o in range(len(objects) // 6):
-        name_index, count, first, node = objects[o * 6:o * 6 + 4]
-        name = names[name_index]
-        node_name = names[nodes[node * 5]] if node >= 0 else name
-        for label in (name, node_name):
-            if label in wanted and count: mesh_owner.setdefault(first, {})[label] = node
-
-    meshes, materials = [], {}
+    meshes, materials = {}, {}
     total = r.next()
     try:
         for index in range(total):
@@ -508,10 +493,11 @@ def _read_cdae(data, wanted):
             if kind != 0: break  # skinned meshes are laid out differently; car parts don't use them
             for _ in range(6): r.next()  # frames, parent, bounds, center, radius
             verts = r.vector()
-            for _ in range(5): r.vector()
+            tverts = r.vector()
+            for _ in range(4): r.vector()
             prims, idx = r.vector(), r.vector()
             r.vector(); r.next(); r.next()
-            if index in mesh_owner: meshes.append((index, verts, _ints(prims, 'I'), _ints(idx, 'I')))
+            if index in mesh_owner: meshes[index] = (verts, prims, idx, tverts)
         else:
             if r.next() == 0:  # no animations, so the material list comes next
                 count = r.next()
@@ -519,29 +505,7 @@ def _read_cdae(data, wanted):
                     v = r.next()
                     if isinstance(v, str): materials[len(materials)] = v
     except (ValueError, IndexError): pass
-    found = {}
-    for index, verts, prims, idx in meshes:
-        floats = _ints(verts, 'f')
-        for label, node in mesh_owner[index].items():
-            m = placement(node)
-            out = array.array('h')
-            for i in range(0, len(floats), 3):
-                x, y, z = floats[i:i + 3]
-                out.extend(max(-32000, min(32000, round((m[k*4]*x + m[k*4+1]*y + m[k*4+2]*z + m[k*4+3]) * 1000))) for k in range(3))
-            groups = {}
-            for p in range(0, len(prims), 3):
-                start, count, flags = prims[p:p + 3]
-                tri = idx[start:start + count]
-                if flags & 0xC0000000 == 0x40000000:  # strip
-                    flat = array.array('I')
-                    for j in range(len(tri) - 2):
-                        a, b, c = tri[j:j + 3]
-                        if a != b and b != c and a != c: flat.extend((b, a, c) if j & 1 else (a, b, c))
-                    tri = flat
-                groups.setdefault(materials.get(flags & 0x0FFFFFFF, str(flags & 0x0FFFFFFF)), array.array('I')).extend(tri)
-            if len(out) and groups:
-                found[label] = {'v': _b64(out), 'g': [[k, _b64(v)] for k, v in groups.items()]}
-    return found
+    return _place_binary(meshes, mesh_owner, materials, nodes, rotations, translations)
 
 def _mat_mul(a, b):
     return [sum(a[r * 4 + k] * b[k * 4 + c] for k in range(4)) for r in range(4) for c in range(4)]
@@ -564,77 +528,420 @@ def _local(node, ns):
 
 def _b64(a): return base64.b64encode(a.tobytes()).decode()
 
-def _read_meshes(path, dae, wanted):
-    """Vertices (millimetres) and triangles for the wanted nodes of one model file."""
-    import xml.etree.ElementTree as ET
-    with zipfile.ZipFile(path) as z:
-        if z.getinfo(dae).file_size > 250_000_000: return {}
-        if dae.lower().endswith('.cdae'): return _read_cdae(z.read(dae), wanted)
-        root = ET.fromstring(z.read(dae))
-    ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
-    unit_el = root.find(f'{ns}asset/{ns}unit')
-    unit = float(unit_el.get('meter', 1)) if unit_el is not None else 1.0
-    y_up = root.findtext(f'{ns}asset/{ns}up_axis') == 'Y_UP'
-    geoms = {g.get('id'): g for g in root.iter(ns + 'geometry')}
+_BINARY_CAP = 900_000_000  # unpacked size of one model file
+
+def _kind(head):
+    """What a model file really is, whatever its extension says: 'xml', 'cdae', 'dts' or None."""
+    if head.lstrip(b'\xef\xbb\xbf \r\n\t')[:1] == b'<': return 'xml'
+    if len(head) < 4: return None
+    version = struct.unpack_from('<H', head)[0]
+    if version & 255 == 31: return 'cdae'
+    if 24 <= version <= 28: return 'dts'
+    return None
+
+def _read_dts(data):
+    """Torque's binary model format: BeamNG's .cached.dts and .dts files, which some mods rename to .dae or .cdae.
+    Returns the same pieces the .cdae reader works from. Raises ValueError on anything unexpected."""
+    version, total, at16, at8 = struct.unpack_from('<IIII', data)
+    version &= 255
+    if not 26 <= version <= 28 or not 0 <= at16 <= at8 <= total or 16 + total * 4 > len(data): raise ValueError('unsupported model version')
+    view = memoryview(data)
+    buf32, buf16, buf8 = view[16:16 + at16 * 4], view[16 + at16 * 4:16 + at8 * 4], view[16 + at8 * 4:16 + total * 4]
+    at = [0, 0, 0]; guards = [0]
+    def take(which, buf, size):
+        out = buf[at[which]:at[which] + size]
+        if size < 0 or len(out) != size: raise ValueError('model file ends early')
+        at[which] += size
+        return out
+    words = lambda n: take(0, buf32, n * 4)
+    shorts = lambda n: take(1, buf16, n * 2)
+    chars = lambda n: take(2, buf8, n)
+    def get(n=1):
+        v = struct.unpack('<%di' % n, words(n))
+        return v[0] if n == 1 else v
+    def guard():
+        n = guards[0]
+        a, b, c = get(), struct.unpack('<h', shorts(1))[0], chars(1)[0]
+        if a != n or b != ((n + 32768) % 65536 - 32768) or c != n % 256: raise ValueError('model file layout not understood')
+        guards[0] += 1
+    nodes_n, objects_n, decals_n, subshapes_n, ifl_n, rot_n, trans_n, uni_n, align_n, arb_n, ground_n, states_n, decalstates_n, triggers_n, details_n, meshes_n, names_n = get(17)
+    words(2); guard()
+    words(11); guard()
+    nodes = _ints(words(nodes_n * 5)); guard()
+    objects = _ints(words(objects_n * 6)); guard()
+    words(decals_n * 5); guard()
+    words(ifl_n * 5); guard()
+    words(subshapes_n * 3); guard()
+    words(subshapes_n * 3); guard()
+    rotations = _ints(shorts(nodes_n * 4), 'h'); translations = _ints(words(nodes_n * 3), 'f')
+    shorts(rot_n * 4); words(trans_n * 3); guard()
+    words(uni_n + align_n * 3 + arb_n * 3); shorts(arb_n * 4); guard()
+    words(ground_n * 3); shorts(ground_n * 4); guard()
+    words(states_n * 3); guard()
+    words(decalstates_n); guard()
+    words(triggers_n * 2); guard()
+    words(details_n * 13); guard()
+    meshes = {}
+    for index in range(meshes_n):
+        kind = get()
+        if kind == 4: continue
+        if kind not in (0, 1): raise ValueError('unsupported mesh type')
+        guard()
+        _, _, parent = get(3)
+        words(10)
+        nv = get(); shared = parent >= 0
+        verts = None if shared else words(nv * 3)
+        nt = get(); tverts = None if shared else words(nt * 2)
+        nt2 = get(); words(0 if shared else nt2 * 2)
+        colors = get(); words(0 if shared else colors)
+        if not shared: words(nv * 3); chars(nv)
+        prims = words(get() * 3)
+        idx = words(get())
+        shorts(get())
+        words(2); guard()
+        if kind == 1:  # skinned mesh: skip the bone weights
+            n = get()
+            if not shared:
+                start = words(n * 3); words(n * 3); chars(n)
+                if not len(verts): verts = start
+            n = get(); words(0 if shared else n * 16)
+            n = get(); words(0 if shared else n * 3)
+            n = get(); words(0 if shared else n)
+            guard()
+        if shared and parent in meshes: verts, tverts = meshes[parent][0], meshes[parent][3]
+        if verts is not None: meshes[index] = (verts, prims, idx, tverts)
+    names = []
+    for _ in range(names_n):
+        end = at[2]
+        while buf8[end]: end += 1
+        names.append(bytes(buf8[at[2]:end]).decode('utf-8', 'replace')); at[2] = end + 1
+    materials, p = {}, 16 + total * 4
+    try:  # sequences (cars have none), then the material names
+        if struct.unpack_from('<i', data, p)[0] == 0:
+            count = struct.unpack_from('<i', data, p + 5)[0]; p += 9
+            for i in range(min(count, 5000)):
+                n = data[p]; materials[i] = data[p + 1:p + 1 + n].decode('utf-8', 'replace'); p += 1 + n
+    except (struct.error, IndexError): pass
+    return nodes, objects, rotations, translations, names, meshes, materials
+
+def _owners(nodes, objects, names, wanted):
+    """mesh number -> {wanted name: node it sits on}"""
+    owners = {}
+    for o in range(len(objects) // 6):
+        name_index, count, first, node = objects[o * 6:o * 6 + 4]
+        name = names[name_index]
+        node_name = names[nodes[node * 5]] if node >= 0 else name
+        for label in (name, node_name):
+            if label in wanted and count: owners.setdefault(first, {})[label] = node
+    return owners
+
+def _place_binary(meshes, owners, materials, nodes, rotations, translations):
+    """Turn raw vertex and triangle blocks into the form the page draws."""
+    def placement(n):
+        m = IDENTITY
+        for _ in range(64):
+            if n < 0: break
+            x, y, z, w = (v / 32767 for v in rotations[n * 4:n * 4 + 4])
+            k = 2 / ((x*x + y*y + z*z + w*w) or 1)
+            t = translations[n * 3:n * 3 + 3]
+            # Torque quaternions turn the other way round from the usual textbook form
+            local = [1-k*(y*y+z*z), k*(x*y+z*w), k*(x*z-y*w), t[0],
+                     k*(x*y-z*w), 1-k*(x*x+z*z), k*(y*z+x*w), t[1],
+                     k*(x*z+y*w), k*(y*z-x*w), 1-k*(x*x+y*y), t[2], 0, 0, 0, 1]
+            m = _mat_mul(local, m)
+            n = nodes[n * 5 + 1]
+        return m
     found = {}
-    def walk(node, parent):
-        m = _mat_mul(parent, _local(node, ns))
+    for index, (verts, prims, idx, tverts) in meshes.items():
+        if index not in owners: continue
+        floats, prims, idx = _ints(verts, 'f'), _ints(prims, 'I'), _ints(idx, 'I')
+        coords = _ints(tverts, 'f') if tverts is not None and len(tverts) else []
+        for label, node in owners[index].items():
+            m = placement(node)
+            out = array.array('h')
+            for i in range(0, len(floats), 3):
+                x, y, z = floats[i:i + 3]
+                for k in (0, 4, 8):
+                    v = (m[k]*x + m[k+1]*y + m[k+2]*z + m[k+3]) * 1000
+                    out.append(int(max(-32000, min(32000, v))) if v == v else 0)
+            groups = {}
+            for p in range(0, len(prims), 3):
+                start, count, flags = prims[p:p + 3]
+                tri = idx[start:start + count]
+                if flags & 0xC0000000 == 0x40000000:  # strip
+                    flat = array.array('I')
+                    for j in range(len(tri) - 2):
+                        a, b, c = tri[j:j + 3]
+                        if a != b and b != c and a != c: flat.extend((b, a, c) if j & 1 else (a, b, c))
+                    tri = flat
+                mat = flags & 0x0FFFFFFF
+                groups.setdefault(materials.get(mat, str(mat)), array.array('I')).extend(tri)
+            if len(out) and groups:
+                g = []
+                for k, v in groups.items():
+                    g.append([k, _b64(v)])
+                    if coords and (_DECAL.search(k) or _DECAL.search(label)) and len(v) < 60000 and max(v, default=0) * 2 + 1 < len(coords):
+                        uv = array.array('f')
+                        for i in v: uv.extend((coords[i * 2], 1 - coords[i * 2 + 1]))
+                        g[-1].append(_b64(uv))
+                found[label] = {'v': _b64(out), 'g': g}
+    return found
+
+def _fragment(data):
+    """Parse one piece of a Collada file, forgiving stray control characters and bare ampersands."""
+    import xml.etree.ElementTree as ET
+    try: return ET.fromstring(data)
+    except ET.ParseError:
+        data = re.sub(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]', b'', data)
+        data = re.sub(rb'&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)', b'&amp;', data)
+        return ET.fromstring(data.decode('utf-8', 'replace').encode('utf-8'))
+
+def _block(data, tag, at=0):
+    """The bytes of the first <tag ...>...</tag> at or after `at`, or None."""
+    m = re.compile(b'<' + tag + rb'[\s>]').search(data, at)
+    if not m: return None
+    end = data.find(b'</' + tag + b'>', m.start())
+    return None if end < 0 else data[m.start():end + len(tag) + 3]
+
+def _starts(data, tag):
+    """id -> where each <tag id="..."> begins."""
+    return {m[1].decode('utf-8', 'replace'): m.start() for m in re.finditer(b'<' + tag + rb'\b[^>]*?\sid="([^"]*)"', data)}
+
+def _read_collada(data, wanted):
+    """Read only the pieces that are asked for, so a 600 MB file never has to be parsed whole."""
+    head = data[:20000]
+    unit = re.search(rb'<unit\b[^>]*?meter="([^"]+)"', head)
+    unit = float(unit[1]) if unit else 1.0
+    y_up = re.search(rb'<up_axis>\s*Y_UP', head) is not None
+    geometry_at, controller_at = _starts(data, b'geometry'), _starts(data, b'controller')
+    library = _block(data, b'library_nodes')
+    shared_nodes = {n.get('id'): n for n in _fragment(library).iter('node')} if library else {}
+    found = {}
+    def source_of(ref, controller):
+        if not controller: return ref
+        if ref not in controller_at: return None
+        piece = _block(data, b'controller', controller_at[ref])
+        skin = _fragment(piece).find('skin') if piece else None
+        return skin.get('source', '')[1:] if skin is not None else None
+    def walk(node, parent, inherited, depth):
+        if depth > 40: return
+        m = _mat_mul(parent, _local(node, ''))
         name = node.get('name')
-        for inst in node.findall(ns + 'instance_geometry'):
-            if name in wanted and inst.get('url', '')[1:] in geoms: found.setdefault(name, []).append((geoms[inst.get('url')[1:]], m))
-        for c in node.findall(ns + 'node'): walk(c, m)
-    for scene in root.iter(ns + 'visual_scene'):
-        for n in scene.findall(ns + 'node'): walk(n, IDENTITY)
-    out = {}
+        label = name if name in wanted else inherited
+        for kind in ('instance_geometry', 'instance_controller'):
+            for inst in node.findall(kind):
+                if label:
+                    gid = source_of(inst.get('url', '')[1:], kind == 'instance_controller')
+                    if gid in geometry_at: found.setdefault(label, []).append((gid, m))
+        for inst in node.findall('instance_node'):
+            target = shared_nodes.get(inst.get('url', '')[1:])
+            if target is not None: walk(target, m, label, depth + 1)
+        for c in node.findall('node'): walk(c, m, inherited, depth + 1)
+    at = 0
+    while True:
+        scenes = _block(data, b'visual_scene', at)
+        if not scenes: break
+        at = data.find(scenes, at) + len(scenes)
+        for n in _fragment(scenes).findall('node'): walk(n, IDENTITY, None, 0)
+
+    raw = {}  # name -> (vertex list in metres, {material: indices})
     for name, items in found.items():
-        verts, groups = array.array('h'), {}
-        for geom, m in items:
-            mesh = geom.find(ns + 'mesh')
-            if mesh is None: continue
-            sources = {s.get('id'): s for s in mesh.findall(ns + 'source')}
-            vert = mesh.find(ns + 'vertices')
-            pos_id = next(i.get('source')[1:] for i in vert.findall(ns + 'input') if i.get('semantic') == 'POSITION')
-            src = sources[pos_id]
-            values = [float(x) for x in src.find(ns + 'float_array').text.split()]
-            stride = int(src.find(f'{ns}technique_common/{ns}accessor').get('stride', 3))
-            base = len(verts) // 3
-            for i in range(0, len(values), stride):
-                x, y, z_ = values[i:i + 3]
-                p = [(m[r*4]*x + m[r*4+1]*y + m[r*4+2]*z_ + m[r*4+3]) * unit for r in range(3)]
-                if y_up: p = [p[0], -p[2], p[1]]
-                verts.extend(max(-32000, min(32000, round(v * 1000))) for v in p)
-            for tag in ('triangles', 'polylist'):
-                for tri in mesh.findall(ns + tag):
-                    inputs = tri.findall(ns + 'input')
-                    step = max(int(i.get('offset', 0)) for i in inputs) + 1
-                    off = next(int(i.get('offset', 0)) for i in inputs if i.get('semantic') == 'VERTEX')
-                    p = tri.find(ns + 'p')
-                    if p is None or not p.text: continue
-                    idx = [int(v) + base for v in p.text.split()[off::step]]
-                    if tag == 'polylist':
-                        flat, at = [], 0
-                        for c in map(int, tri.findtext(ns + 'vcount').split()):
-                            for k in range(1, c - 1): flat += (idx[at], idx[at + k], idx[at + k + 1])
-                            at += c
-                        idx = flat
-                    groups.setdefault(tri.get('material') or '', array.array('I')).extend(idx)
-        if len(verts) and groups:
-            out[name] = {'v': _b64(verts), 'g': [[k, _b64(v)] for k, v in groups.items()]}
+        verts, groups, maps = array.array('f'), {}, {}
+        for gid, m in items:
+            try:
+                piece = _block(data, b'geometry', geometry_at[gid])
+                mesh = _fragment(piece).find('mesh') if piece else None
+                if mesh is None: continue
+                sources = {s.get('id'): s for s in mesh.findall('source')}
+                vert = mesh.find('vertices')
+                pos_id = next(i.get('source')[1:] for i in vert.findall('input') if i.get('semantic') == 'POSITION')
+                src = sources[pos_id]
+                values = array.array('f', map(float, src.find('float_array').text.split()))
+                # a few mods park a panel beside the car in the file; no car is this wide, so bring it back
+                if abs(m[3] * unit) > 2 and len(values) > 2:
+                    xs = values[0::3]
+                    if abs((min(xs) + max(xs)) / 2 * unit) < 1.2: m = m[:3] + [0.0] + m[4:]
+                accessor = src.find('technique_common/accessor')
+                stride = int(accessor.get('stride', 3)) if accessor is not None else 3
+                base = len(verts) // 3
+                for i in range(0, len(values) - 2, stride):
+                    x, y, z = values[i], values[i + 1], values[i + 2]
+                    p = [(m[r]*x + m[r+1]*y + m[r+2]*z + m[r+3]) * unit for r in (0, 4, 8)]
+                    if y_up: p = [p[0], -p[2], p[1]]
+                    verts.extend(p)
+                for tag in ('triangles', 'polylist'):
+                    for tri in mesh.findall(tag):
+                        inputs = tri.findall('input')
+                        p = tri.find('p')
+                        if p is None or not p.text: continue
+                        step = max(int(i.get('offset', 0)) for i in inputs) + 1
+                        off = next(int(i.get('offset', 0)) for i in inputs if i.get('semantic') == 'VERTEX')
+                        numbers_ = p.text.split()
+                        idx = array.array('I', (int(v) + base for v in numbers_[off::step]))
+                        material = tri.get('material') or ''
+                        corner = None  # which texture coordinate each corner uses
+                        if _DECAL.search(material) or _DECAL.search(name):
+                            tex = next((i for i in inputs if i.get('semantic') == 'TEXCOORD' and i.get('set', '0') in ('0', '1')), None)
+                            if tex is not None and len(idx) < 60000:
+                                source = sources[tex.get('source')[1:]]
+                                acc = source.find('technique_common/accessor')
+                                wide = int(acc.get('stride', 2)) if acc is not None else 2
+                                values_ = array.array('f', map(float, source.find('float_array').text.split()))
+                                corner = [(values_[int(c) * wide], values_[int(c) * wide + 1]) for c in numbers_[int(tex.get('offset', 0))::step]]
+                        if tag == 'polylist':
+                            flat, order, k0 = array.array('I'), [], 0
+                            for c in map(int, tri.findtext('vcount').split()):
+                                for k in range(1, c - 1):
+                                    flat.extend((idx[k0], idx[k0 + k], idx[k0 + k + 1])); order.extend((k0, k0 + k, k0 + k + 1))
+                                k0 += c
+                            idx = flat
+                            if corner: corner = [corner[i] for i in order]
+                        have = groups.setdefault(material, array.array('I'))
+                        if corner and len(corner) == len(idx) and len(maps.get(material, ())) == len(have) * 2:
+                            maps.setdefault(material, array.array('f')).extend(x for pair in corner for x in pair)
+                        have.extend(idx)
+            except Exception:  # one broken piece doesn't cost the rest
+                continue
+        if len(verts) and groups: raw[name] = (verts, groups, maps)
+    # some exports are in centimetres without saying so
+    size = max((max(v[a::3]) - min(v[a::3]) for v, _, _ in raw.values() for a in range(3)), default=0)
+    shrink = .01 if size > 30 else 1
+    out = {}
+    for name, (verts, groups, maps) in raw.items():
+        mm = array.array('h', (int(max(-32000, min(32000, v * 1000 * shrink))) if v == v else 0 for v in verts))
+        out[name] = {'v': _b64(mm), 'g': [[k, _b64(v)] + ([_b64(maps[k])] if len(maps.get(k, ())) == len(v) * 2 else []) for k, v in groups.items()]}
+    return out
+
+def _read_meshes(path, dae, wanted):
+    """Vertices (millimetres) and triangles for the wanted pieces of one model file."""
+    with zipfile.ZipFile(path) as z:
+        if z.getinfo(dae).file_size > _BINARY_CAP: return {}
+        data = z.read(dae)
+    kind = _kind(data[:64])
+    if kind == 'xml': return _read_collada(data, wanted)
+    if kind == 'cdae': return _read_cdae(data, wanted)
+    if kind == 'dts':
+        nodes, objects, rotations, translations, names, meshes, materials = _read_dts(data)
+        return _place_binary(meshes, _owners(nodes, objects, names, wanted), materials, nodes, rotations, translations)
+    return {}
+
+_DECAL = re.compile(r'badge|logo|emblem|letter|symbol|grill|roundel', re.I)
+_HIDDEN = re.compile(r'(_lod\d|lod\d+$|colmesh|collision|_col$|^col_|__slod|^nulldetail|^start\d*$|^base\d*$|^detail\d)', re.I)
+
+_BODY = re.compile(r'unibody|body|shell|chassis|cabin|door(?!glass|panel)|fender|hood|bonnet|trunk|tailgate|bumper(?!bar|sig)|roof|quarter', re.I)
+
+def has_body(instances, meshes):
+    """True when something like an outer shell is among the pieces: one big panel set, or several body panels."""
+    panels = set()
+    for _, name, _, _, _ in instances:
+        m = meshes.get(name)
+        if not m: continue
+        a = array.array('h', base64.b64decode(m['v']))
+        if not a: continue
+        ext = [max(a[i::3]) - min(a[i::3]) for i in range(3)]
+        if ext[1] > 2000 and ext[0] > 1000 and ext[2] > 400: return True
+        if _BODY.search(name) and max(ext) > 500: panels.add(name)
+    return len(panels) >= 4
+
+def _dae_names(path):
+    """piece name -> the model file inside the zip that holds it. Readable Collada wins over compiled copies."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        files = [n for n in z.namelist() if n.lower().endswith(('.dae', '.cdae', '.dts'))]
+        kinds = {}
+        for n in files:
+            try:
+                with z.open(n) as f: kinds[n] = _kind(f.read(64))
+            except Exception: kinds[n] = None
+        for want in ('xml', 'cdae', 'dts'):
+            for n in files:
+                if kinds[n] != want: continue
+                try:
+                    if z.getinfo(n).file_size > _BINARY_CAP: continue
+                    data = z.read(n)
+                    if want == 'xml':
+                        for m in re.finditer(rb'<node\b[^>]*?\sname="([^"]+)"', data):
+                            out.setdefault(m[1].decode('utf-8', 'replace'), n)
+                    elif want == 'cdae':
+                        header, _ = _cdae_header(data)
+                        for name in (header or {}).get('objectNames', []): out.setdefault(name, n)
+                    else:
+                        _, objects, _, _, names, _, _ = _read_dts(data)
+                        for o in range(len(objects) // 6): out.setdefault(names[objects[o * 6]], n)
+                except Exception: continue
     return out
 
 class Models:
     """Finds and converts the meshes for whatever parts are fitted to a car."""
-    def __init__(self, launcher, content, cache):
+    def __init__(self, launcher, content, cache, want=None):
         self.content, self.cache = content, cache
-        self.mods = server_mods(launcher)[0]
+        self.mods = server_mods(launcher, want)[0]
         self.memory = {}  # indexes for the car on screen only
         self.model, self._catalog = None, None
 
-    def _key(self, kind, path): return f'1|{kind}|{os.path.basename(path)}|{os.path.getsize(path)}'
+    def _key(self, kind, path): return f'3|{kind}|{os.path.basename(path)}|{os.path.getsize(path)}'
     def _once(self, kind, path, make):
         key = self._key(kind, path)
         if key not in self.memory: self.memory[key] = _cached(self.cache, key, lambda: make(path))
         return self.memory[key]
+    def _textures(self, meshes, zips, folder, progress):
+        """Pictures for the badge, logo and grille materials, read from the mods' own material files."""
+        need = {g[0] for m in meshes.values() for g in m['g'] if len(g) > 2}
+        if not need: return {}
+        plain = lambda s: re.sub(r'[-_]material$', '', str(s).strip(), flags=re.I).lower()
+        wanted = {plain(n): n for n in need}
+        defs, files, opened, out = {}, {}, [], {}
+        try:
+            for path in zips:
+                try: z = zipfile.ZipFile(path)
+                except Exception: continue
+                opened.append(z)
+                for n in z.namelist():
+                    low = n.lower()
+                    if low.endswith(('.png', '.dds', '.jpg', '.jpeg')): files.setdefault(low, (z, n))
+                    elif low.endswith('materials.json') and low.startswith(('vehicles/' + folder.lower() + '/', 'vehicles/common/')):
+                        try:
+                            if z.getinfo(n).file_size > 8_000_000: continue
+                            for key, d in jload(_text(z.read(n))).items():
+                                if not isinstance(d, dict): continue
+                                for label in (d.get('mapTo'), d.get('name'), key):
+                                    if label and plain(label) in wanted: defs.setdefault(plain(label), d)
+                        except Exception: continue
+            def find(ref):
+                if not isinstance(ref, str) or not ref: return None
+                low = ref.replace('\\', '/').lower()
+                at = low.find('vehicles/')
+                low = low[at:] if at >= 0 else low.lstrip('/')
+                stem = os.path.splitext(low)[0]
+                for name in (low, stem + '.dds', stem + '.png', stem + '.color.dds', stem + '.color.png'):
+                    if name in files: return files[name]
+            from PIL import Image
+            def picture(hit):
+                z, n = hit
+                if z.getinfo(n).file_size > 24_000_000: return None
+                im = Image.open(io.BytesIO(z.read(n))); im.load(); im.thumbnail((512, 512))
+                return im
+            for key, d in list(defs.items())[:40]:
+                try:
+                    stages = [s for s in d.get('Stages', []) if isinstance(s, dict)]
+                    colour = next((h for s in stages for h in [find(s.get('baseColorMap') or s.get('colorMap') or s.get('diffuseMap'))] if h), None)
+                    if not colour: continue
+                    im = picture(colour)
+                    if im is None: continue
+                    im = im.convert('RGBA')
+                    cut = next((h for s in stages for h in [find(s.get('opacityMap'))] if h), None)
+                    if cut and cut != colour:
+                        mask = picture(cut)
+                        if mask is not None:
+                            mask = mask.getchannel('A') if mask.mode == 'RGBA' and mask.getextrema()[3][0] < 250 else mask.convert('L')
+                            im.putalpha(mask.resize(im.size))
+                    buf = io.BytesIO(); im.save(buf, 'PNG')
+                    if buf.tell() < 900_000: out[wanted[key]] = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+                except Exception: continue
+        finally:
+            for z in opened: z.close()
+        return out
+
     def _parts(self, path): return self._once('jbeam3', path, _jbeam_index)
     def _names(self, path): return self._once('models', path, _dae_names)
 
@@ -648,7 +955,7 @@ class Models:
         """Which zip holds each part and mesh. Built once per mod list, so a car click never searches every mod."""
         if self._catalog: return self._catalog
         zips = [p for p in [os.path.join(self.content, 'common.zip')] + [p for n, p in self.mods] if os.path.isfile(p)]
-        key = 'catalog1|' + '|'.join(f'{os.path.basename(p)}:{os.path.getsize(p)}' for p in zips)
+        key = 'catalog4|' + '|'.join(f'{os.path.basename(p)}:{os.path.getsize(p)}' for p in zips)
         def make():
             parts, meshes = {}, {}
             for i, path in enumerate(zips):
@@ -697,11 +1004,40 @@ class Models:
                 o = numbers(info['o'].get(slot[len(path):-1], [0, 0, 0]))
                 offsets[slot] = [off[0] + o[0], off[1] + o[1], off[2] + o[2]]
             for mesh, pos, rot, scale in info['f']:
+                if mesh.startswith('$'):
+                    mesh = formula(mesh, variables or {})
+                    if not isinstance(mesh, str): continue
                 pos, rot, scale = numbers(pos), numbers(rot), numbers(scale)
                 x = pos[0] + (off[0] if pos[0] >= 0 else -off[0])
                 instances.append([name, mesh, [x, pos[1] + off[1], pos[2] + off[2]], rot, scale])
         need = {i[1] for i in instances}
-        meshes = {}
+        meshes, used = {}, set()
+        def plain(n): return re.sub(r'[\s_\-.]+', '', re.sub(r'(_lod\d+|\.\d{3})$', '', n, flags=re.I)).lower()
+        def convert(path, request):
+            """request: {name in the model file: name the part asks for}"""
+            try: names = self._names(path)
+            except Exception: return
+            by_file = collections.defaultdict(dict)
+            for stored, asked in request.items():
+                if asked not in meshes and stored in names: by_file[names[stored]][stored] = asked
+            for dae, wanted in by_file.items():
+                progress('Converting ' + os.path.basename(dae))
+                todo = {}
+                for stored, asked in wanted.items():
+                    key = self._key('mesh2|' + dae + '|' + stored, path)
+                    f = os.path.join(self.cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
+                    hit = _cached(self.cache, key, dict) if os.path.isfile(f) else None
+                    if hit: meshes[asked] = hit
+                    else: todo[stored] = asked
+                if not todo: continue
+                try: got = _read_meshes(path, dae, set(todo))
+                except Exception as e:
+                    progress(f'Could not read {os.path.basename(dae)}: {e}')
+                    continue  # nothing is cached, so a later version can try again
+                for stored, asked in todo.items():
+                    if stored in got:
+                        meshes[asked] = got[stored]
+                        _cached(self.cache, self._key('mesh2|' + dae + '|' + stored, path), lambda: got[stored])
         def sources():
             yield from first
             # then only the other mods the catalog says hold something still missing
@@ -710,25 +1046,50 @@ class Models:
         for path in sources():
             if not need - set(meshes): break
             progress('Opening ' + os.path.basename(path))
-            try: names = self._names(path)
+            convert(path, {n: n for n in need - set(meshes)})
+        # names that differ only in capitals, separators or an export suffix
+        for path in first:
+            if not need - set(meshes): break
+            try: close = {plain(k): k for k in self._names(path)}
             except Exception: continue
-            by_file = collections.defaultdict(set)
-            for n in need - set(meshes):
-                if n in names: by_file[names[n]].add(n)
-            for dae, wanted in by_file.items():
-                progress('Converting ' + os.path.basename(dae))
-                missing = []
-                for n in wanted:
-                    key = self._key('mesh|' + dae + '|' + n, path)
-                    f = os.path.join(self.cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
-                    if os.path.isfile(f): meshes[n] = _cached(self.cache, key, dict)
-                    else: missing.append(n)
-                if missing:
-                    try: got = _read_meshes(path, dae, set(missing))
-                    except ImportError: continue  # an older exe can't unpack .cdae; try again after it's replaced
-                    except Exception: got = {}
-                    for n in missing:
-                        value = got.get(n, {})
-                        meshes[n] = _cached(self.cache, self._key('mesh|' + dae + '|' + n, path), lambda: value)
-        return {'meshes': {n: m for n, m in meshes.items() if m}, 'instances': [i for i in instances if meshes.get(i[1])],
-                'missing': len({i[1] for i in instances if not meshes.get(i[1])}), 'limits': limits}
+            convert(path, {close[plain(n)]: n for n in need - set(meshes) if plain(n) in close})
+        fallback = False
+        if sum(i[1] in meshes for i in instances) < 3:
+            # never an empty garage: show whatever the car's own model files contain
+            for path in first:
+                try: names = self._names(path)
+                except Exception: continue
+                own = {k: k for k, f in names.items() if f.lower().startswith('vehicles/' + folder + '/') and not _HIDDEN.search(k)}
+                if len(own) < 3: continue
+                progress('Showing the whole model from ' + os.path.basename(path))
+                convert(path, dict(list(own.items())[:400]))
+                extra = [['', k, [0, 0, 0], [0, 0, 0], [1, 1, 1]] for k in own if k in meshes]
+                if extra:
+                    instances, fallback = extra, True
+                    break
+        rescued = 0
+        if not fallback and not has_body(instances, meshes):
+            # wheels and an engine alone: bring in one of each body panel from the car's own model files
+            for path in first:
+                try: names = self._names(path)
+                except Exception: continue
+                own = {k: k for k, f in names.items() if f.lower().startswith('vehicles/' + folder + '/') and _BODY.search(k) and not _HIDDEN.search(k)}
+                if not own: continue
+                progress('Restoring the body from ' + os.path.basename(path))
+                convert(path, dict(list(own.items())[:200]))
+                best = {}
+                for k in own:
+                    if k not in meshes: continue
+                    side = re.search(r'(?:^|_)(fl|fr|rl|rr|f|r)(?:_|$)', k, re.I)
+                    slot = (_BODY.search(k)[0].lower(), side[1].lower() if side else '')
+                    if slot not in best or len(meshes[k]['v']) > len(meshes[best[slot]]['v']): best[slot] = k
+                have = {i[1] for i in instances}
+                extra = [['', k, [0, 0, 0], [0, 0, 0], [1, 1, 1]] for k in best.values() if k not in have]
+                instances += extra; rescued += len(extra)
+                if has_body(instances, meshes): break
+        lost = sorted({i[1] for i in instances if i[1] not in meshes})
+        textures = {}
+        try: textures = self._textures(meshes, first, folder, progress)
+        except Exception as e: progress(f'Badges skipped: {e}')
+        return {'textures': textures, 'rescued': rescued, 'body': has_body(instances, meshes), 'meshes': meshes, 'instances': [i for i in instances if i[1] in meshes],
+                'missing': len(lost), 'lost': lost, 'limits': limits, 'fallback': fallback}

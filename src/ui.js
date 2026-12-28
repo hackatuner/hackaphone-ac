@@ -20,7 +20,7 @@ const partName=k=>String(part(k)?.n||k||'(empty)');
 function list(){const q=$('#q').value.toLowerCase(),l=$('#list');
  const f=INDEX.cars.filter(c=>(c.name+' '+c.model+' '+c.mods.join(' ')).toLowerCase().includes(q)).sort((a,b)=>a.base-b.base||a.name.localeCompare(b.name));
  $('#count').textContent=f.length+' cars';const y=l.scrollTop;
- l.replaceChildren(...f.map(c=>el('button',{class:'car'+(car&&car.model===c.model?' on':''),onclick:()=>load(c)},c.img?el('img',{src:c.img,loading:'lazy'}):el('div',{class:'noimg'}),el('b',{},c.name),el('small',{},(c.base?'Base + mod parts':'Mod car')+' · '+c.n+' configs'))));l.scrollTop=y}
+ l.replaceChildren(...f.map(c=>el('button',{class:'car'+(car&&car.model===c.model?' on':''),onclick:()=>load(c)},c.img?el('img',{src:c.img,loading:'lazy'}):el('div',{class:'noimg'}),el('b',{},c.name),brandBadge(c),el('small',{},(c.base?'Base + mod parts':'Mod car')+' · '+c.n+' configs'))));l.scrollTop=y}
 
 // ---- precision slider -------------------------------------------------------
 const baseVal=n=>num(base.vars[n])??num(allVars[n]?.[4]);
@@ -57,7 +57,7 @@ function render(){resolve();
  const name=el('input',{id:'name',placeholder:'New config name',value:keep});name.dataset.car=car.model;
  const tabs=[['tune','Tune'],['parts','Parts'],['data','Telemetry'],['changes','Changes']].map(([t,l])=>el('button',{class:tab===t?'on':'',onclick:()=>{tab=t;render()}},l,t==='changes'&&changedCount()?el('em',{},String(changedCount())):null));
  m.replaceChildren(el('div',{class:'topbar'},el('div',{class:'title'},el('h2',{},i.name),el('small',{},i.mods.join(', '))),
-   el('div',{class:'bar'},configMenu(),name,el('button',{class:'go',onclick:save},'Export to BeamNG')),el('div',{id:'msg'}),
+   el('div',{class:'bar'},configMenu(),name,el('button',{class:'go',onclick:save},'Export to BeamNG')),el('div',{id:'msg'}),compatBadge(),
    el('div',{id:'stats'}),el('div',{class:'tabs'},...tabs)),assistant(),body);
  if(tab==='tune'){body.append(el('div',{class:'card'},swatches()));const g={};
   for(const v of Object.values(allVars)){if(v[1]!=='range'||num(v[5])==null||num(v[6])==null||val(v[0])==null)continue;(g[v[3]||'Other']||=[]).push(v)}
@@ -138,25 +138,30 @@ function refresh(){if(!car)return;M=model();statsBar();dyno();const s=stance();s
 let show=null;
 try{show=new Showroom($('#stage'))}catch(e){$('#msg3d').textContent='3D is not available on this graphics driver: '+e.message}
 // meshes arrive in pieces so that one huge message never has to sit in memory twice
-async function fetch3d(model_,mods,tree,v={}){if(!api()?.car3d)return window.test3d?window.test3d(model_,mods,tree,v):null;
- const r=await api().car3d(model_,mods,tree,v);if(!r||r.error)return r;const meshes={};let left=r.names;
+async function fetch3d(model_,mods,tree,v={},have=null){if(!api()?.car3d)return window.test3d?window.test3d(model_,mods,tree,v):null;
+ const r=await api().car3d(model_,mods,tree,v,have?Object.keys(have):[]);if(!r||r.error)return r;const meshes={};let left=r.names;
+ // pieces the page already holds aren't sent again, so swapping one part is quick
+ for(const n of r.kept||[])meshes[n]=have[n];
  while(left.length){const got=await api().meshes3d(r.ticket,left);Object.assign(meshes,got);const next=left.filter(n=>!(n in got));if(next.length===left.length)break;left=next}
  return{...r,meshes,instances:r.instances.filter(i=>meshes[i[1]])}}
+// a car whose files hold no body gets its photo rather than a skeleton
+function photoCard(info){const p=$('#photocard');p.hidden=!info;if(info)p.replaceChildren(info.img?el('img',{src:info.img}):null||el('span',{}),el('h2',{},info.name),el('small',{},'This mod’s files have no body the app can draw. Tuning, dyno and export still work.'))}
 function kinds(){const map=new Map();for(const[path,name]of Object.entries(chosen)){const slot=path.split('/').slice(-2)[0];
   if(!/steer|spare|pedal/i.test(slot+name)&&/(tire|tyre|wheel|hub|brake|rim|caliper)/i.test(slot))map.set(name,'wheel')}return name=>map.get(name)}
 function mark(){if(!show)return;const set=new Set(slots.filter(s=>s.now&&s.now!==s.was).map(s=>s.now));if(V3.hot)set.add(V3.hot);show.setHot(V3.glow===false?new Set(V3.hot?[V3.hot]:[]):set)}
-let wait3d;
+let wait3d,held={model:null,meshes:{}};
 function show3d(){const tree=[['/',car.main],...Object.entries(chosen)],values=Object.fromEntries(Object.keys(allVars).map(n=>[n,baseVal(n)]).filter(x=>x[1]!=null)),sig=car.model+JSON.stringify(tree)+base.name,msg3d=$('#msg3d');
- if(sig===V3.sig)return;V3.sig=sig;clearTimeout(wait3d);V3.limits=null;testReset();
+ if(sig===V3.sig)return;V3.sig=sig;photoCard(null);clearTimeout(wait3d);V3.limits=null;testReset();
  if(show&&show.model&&show.model!==car.model)show.disposeCar();
  wait3d=setTimeout(async()=>{if(!api()&&!window.test3d){msg3d.textContent='The 3D showroom works in the desktop app';return}
-  msg3d.textContent='Loading 3D model… the first time can take a few minutes';
+  if(held.model!==car.model)held={model:car.model,meshes:{}};
+  msg3d.textContent=show?.model===car.model?'Fitting part…':'Loading 3D model… the first time can take a few minutes';
   const poll=setInterval(async()=>{const t=await api()?.status3d?.();if(t&&V3.sig===sig)msg3d.textContent=t},800);
-  let data;try{data=await fetch3d(car.model,car.info.mods,tree,values)}catch(e){data={error:String(e)}}clearInterval(poll);
+  let data;try{data=await fetch3d(car.model,car.info.mods,tree,values,held.meshes)}catch(e){data={error:String(e)}}clearInterval(poll);
   if(V3.sig!==sig||!data||!show)return;if(data.error){msg3d.textContent='3D: '+data.error;return}
-  V3.limits=data.limits||{};show.setCar(car.model,data,kinds());
-  msg3d.textContent=!data.instances.length?'This mod has no 3D model the app can read':data.missing?data.missing+' listed pieces have no model in the mod files':'';data=null;show.setStance(stance());show.setPaint(paintHex(),paints()[0]);refresh();
-  },300)}
+  V3.limits=data.limits||{};photoCard(data.body===false&&!data.fallback?car.info:null);if(held.model===car.model)Object.assign(held.meshes,data.meshes);show.setCar(car.model,data,kinds());
+  msg3d.textContent=!data.instances.length?'This mod has no 3D model the app can read':data.fallback?'This setup lists no pieces the app can place, so the whole model is shown':data.missing?data.missing+' listed pieces have no model in the mod files':'';data=null;show.setStance(stance());show.setPaint(paintHex(),paints()[0]);refresh();
+  },show?.model===car.model?60:250)}
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{show?.view(b.dataset.view);document.querySelectorAll('[data-view]').forEach(x=>x.classList.toggle('on',x===b))};
 $('#spin').onclick=()=>{if(show){show.spin=!show.spin;show.tween=null}};
 $('#glow').onclick=e=>{V3.glow=V3.glow===false;e.currentTarget.classList.toggle('on',V3.glow!==false);mark()};
@@ -184,7 +189,11 @@ try{const g=localStorage.getItem('garage');if(g)setGarage(g)}catch{}
 $('#pull').onclick=()=>testStart('pull');$('#endure').onclick=()=>testStart('endure');
 if(show)show.lost=()=>{V3.sig='';if(car)render()};
 $('#mute').onclick=e=>{audio.muted=!audio.muted;e.currentTarget.textContent=audio.muted?'Sound off':'Sound on';e.currentTarget.classList.toggle('on',!audio.muted)};
-const wake=()=>audio.start();
+const audioNote=()=>{const n=$('#audionote'),on=audio.ctx?.state==='running'&&(audio.node||audio.simple);
+ const t=audio.failed?'Audio unavailable':audio.muted?'Sound off':on?(audio.simple?'Audio active (basic)':'Audio active'):'Press a pedal for sound';
+ if(n.textContent!==t){n.textContent=t;n.classList.toggle('on',!!on&&!audio.muted)}};
+setInterval(audioNote,400);
+const wake=()=>{try{audio.start()}catch(e){audio.failed=true;console.warn(e)}};
 $('#two').onclick=e=>{wake();rev.two=!rev.two;e.currentTarget.classList.toggle('on',rev.two)};
 $('#auto').onclick=e=>{wake();rev.auto=!rev.auto;rev.clock=0;e.currentTarget.classList.toggle('on',rev.auto)};
 for(const[id,key]of[['gas','padGas'],['brake','padBrake']]){const pad=$('#'+id);
@@ -221,11 +230,12 @@ function engineStep(now){requestAnimationFrame(engineStep);const dt=Math.min(.05
  show?.roll(!blown&&(gas>0||rev.roll>.5)?(rev.roll=rev.rpm/red*14):(rev.roll=(rev.roll||0)*Math.max(0,1-dt*(1.2+brake*5))));
  $('#gas').style.setProperty('--v',rev.gas*100+'%');$('#brake').style.setProperty('--v',brake*100+'%');$('#gas').classList.toggle('down',gas>0);$('#brake').classList.toggle('down',brake>0);
  tach(red,electric)}
+let tachFill=null,tachKey='';
 function tach(red,electric){const[g,w,h]=CSSW($('#tach'));if(!w)return;
  const top=Math.ceil(red/1000+.6),r=Math.min(w*.3,h*.52),cx=r+8,cy=h*.56,a0=Math.PI*.75,span=Math.PI*1.5,A=v=>a0+v/(top*1000)*span;
  g.lineCap='butt';g.lineWidth=r*.12;g.strokeStyle='#ffffff14';g.beginPath();g.arc(cx,cy,r*.9,a0,a0+span);g.stroke();
  g.strokeStyle='#ff2d5566';g.beginPath();g.arc(cx,cy,r*.9,A(red),a0+span);g.stroke();
- const grad=g.createLinearGradient(cx-r,cy,cx+r,cy);grad.addColorStop(0,'#ffc400');grad.addColorStop(1,'#ff2d55');g.strokeStyle=grad;g.beginPath();g.arc(cx,cy,r*.9,a0,A(rev.rpm));g.stroke();
+ if(tachKey!==w+'x'+h){tachKey=w+'x'+h;tachFill=g.createLinearGradient(cx-r,cy,cx+r,cy);tachFill.addColorStop(0,'#ffc400');tachFill.addColorStop(1,'#ff2d55')}g.strokeStyle=tachFill;g.beginPath();g.arc(cx,cy,r*.9,a0,A(rev.rpm));g.stroke();
  g.textAlign='center';g.textBaseline='middle';g.font=`600 ${Math.max(9,r*.13)}px Rajdhani,sans-serif`;
  for(let i=0;i<=top*2;i++){const a=A(i*500),big=i%2===0;g.strokeStyle=i*500>=red?'#ff2d55':'#cfd5df';g.lineWidth=big?2:1;g.beginPath();g.moveTo(cx+Math.cos(a)*r*(big?.7:.76),cy+Math.sin(a)*r*(big?.7:.76));g.lineTo(cx+Math.cos(a)*r*.82,cy+Math.sin(a)*r*.82);g.stroke();if(big){g.fillStyle='#cfd5df';g.fillText(i/2,cx+Math.cos(a)*r*.57,cy+Math.sin(a)*r*.57)}}
  const a=A(rev.rpm);g.strokeStyle='#ff3b30';g.lineWidth=3;g.shadowColor='#ff3b30';g.shadowBlur=12;g.beginPath();g.moveTo(cx-Math.cos(a)*r*.1,cy-Math.sin(a)*r*.1);g.lineTo(cx+Math.cos(a)*r*.83,cy+Math.sin(a)*r*.83);g.stroke();g.shadowBlur=0;g.fillStyle='#e9ecf2';g.beginPath();g.arc(cx,cy,r*.07,0,7);g.fill();
@@ -255,4 +265,12 @@ window.addEventListener('pywebviewready',()=>{const sync=$('#sync'),gear=$('#gea
  api().check_update?.().then(u=>{const b=$('#update');if(!u.new)return;b.textContent='Update to version '+u.new;b.hidden=false;
   b.onclick=async()=>{if(!confirm('Install version '+u.new+'?\n\n'+(u.notes||'')))return;b.disabled=true;const r=await api().install_update();
    if(r.error){status.textContent='Update failed: '+r.error;b.disabled=false;return}b.textContent='Close and reopen the app to finish'}});
- api().get_settings().then(c=>{if(!c.vehicles){status.textContent='BeamNG folder not found. Open Settings.'}})});
+ api().get_settings().then(c=>{const lost=[!c.vehicles&&'BeamNG',!c.launcher&&'BeamMP'].filter(Boolean);if(lost.length){status.textContent=lost.join(' and ')+' folder not found. Choose it in Settings.';gear.onclick()}})});
+
+// ---- anything unexpected is logged, and the view can be reset without restarting ----
+let reports=0;
+function crashed(what){if(/ResizeObserver/.test(what))return;if(reports++<20)api()?.log_error?.(String(what).slice(0,4000));$('#toast').hidden=false}
+addEventListener('error',e=>crashed(e.error?.stack||e.message));
+addEventListener('unhandledrejection',e=>crashed(e.reason?.stack||e.reason));
+$('#recover').onclick=()=>{$('#toast').hidden=true;V3.sig='';held={model:null,meshes:{}};testReset();show?.disposeCar();if(show)show.paused=false;if(car)render()};
+$('#dismiss').onclick=()=>$('#toast').hidden=true;

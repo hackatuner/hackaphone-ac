@@ -1,9 +1,9 @@
 {
- "version": 4,
- "notes": "2.0: fixes the engine-sound bug that ran out of memory, faster car loading, 4 garages, new sound, dyno and blow-up test, Tuner Assistant",
+ "version": 5,
+ "notes": "Every car shows with its body; emblems and grilles; server profiles; players online; fullscreen; instant part swaps; crash log",
  "files": {
-  "app.py": "09a395c0910e80bee4f086d2ffc711a0d8f65f9e8104e50f5777ad3d5b5c3681",
-  "core.py": "b776f1533b69e7ec9c967214c06295321d26030d473195184583feaacfccbd69",
-  "index.html": "c3340cf6567124672fa4d42d2baaddbbb1e2338318fe8d89abf8cf9d50817957"
+  "app.py": "d0c0954dbf555ef653e7199be1f0c91b1b0ff8df704692d2566c1829bd893629",
+  "core.py": "f8fd737b0282476040067eda8e33061d6212908ff016db22b7698f2a73509b86",
+  "index.html": "6572b886354059a6ce2f4125832c618fbfe5ad29e205524f773dd5459375da11"
  }
 }

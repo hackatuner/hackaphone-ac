@@ -43,15 +43,20 @@ function testStep(dt){if(T.mode==='blown')return 0;if(T.mode==='idle'){T.temp+=(
  if(T.health<=0){fail();return 0}
  testPaint();return rpm}
 
-function testPaint(){const gauges=$('#gauges');if(!gauges)return;
- const g=(name,text,frac)=>el('div',{class:'meter'+(frac>=1?' red':frac>.85?' hot':'')},el('small',{},name),el('b',{},text),el('i',{style:`width:${clampTo(frac,0,1)*100}%`}));
- const rating=limit('maxTorqueRating',0);
- gauges.replaceChildren(g('Coolant / oil',Math.round(T.temp)+' / '+Math.round(T.oil)+' °C',T.temp/heatLimit()),
-  g('Cylinder / boost stress',rating?Math.round(T.stress)+' %':'no rating',T.stress/100),g('Over-rev wear',Math.round(T.wear)+' %',T.wear/100),
-  el('div',{class:'meter health'+(T.health<35?' red':'')},el('small',{},'Engine health'),el('b',{},Math.round(T.health)+' %'),el('i',{style:`width:${T.health}%`})));
- $('#pull').textContent=T.mode==='pull'?'Stop pull':'Run Dyno Pull';$('#endure').textContent=T.mode==='endure'?'Lift off':'Endurance Load Test';
+// the meters are built once and then only updated, so a long pull creates nothing new
+let meters=null;
+const setText=(node,text)=>{if(node.textContent!==text)node.textContent=text};
+function testPaint(){const gauges=$('#gauges');if(!gauges||!M)return;
+ if(!meters)meters=['Coolant / oil','Cylinder / boost stress','Over-rev wear','Engine health'].map(name=>{const value=el('b',{}),bar=el('i',{}),box=el('div',{class:'meter'},el('small',{},name),value,bar);gauges.append(box);return{box,value,bar,cls:'',w:''}});
+ const rating=limit('maxTorqueRating',0),show_=(m,text,frac,cls)=>{setText(m.value,text);const w=(clampTo(frac,0,1)*100).toFixed(1)+'%';if(w!==m.w)m.bar.style.width=m.w=w;const c='meter'+cls;if(c!==m.cls)m.box.className=m.cls=c};
+ const heat=f=>f>=1?' red':f>.85?' hot':'';
+ show_(meters[0],Math.round(T.temp)+' / '+Math.round(T.oil)+' °C',T.temp/heatLimit(),heat(T.temp/heatLimit()));
+ show_(meters[1],rating?Math.round(T.stress)+' %':'no rating',T.stress/100,heat(T.stress/100));
+ show_(meters[2],Math.round(T.wear)+' %',T.wear/100,heat(T.wear/100));
+ show_(meters[3],Math.round(T.health)+' %',T.health/100,' health'+(T.health<35?' red':''));
+ setText($('#pull'),T.mode==='pull'?'Stop pull':'Run Dyno Pull');setText($('#endure'),T.mode==='endure'?'Lift off':'Endurance Load Test');
  $('#pull').classList.toggle('on',T.mode==='pull');$('#endure').classList.toggle('on',T.mode==='endure');
- const p=T.peak;$('#peaks').textContent=T.mode==='pull'?Math.round(T.trace.at(-1)?.[0]||0)+' rpm':p?`Peak ${Math.round(p.hp[1])} hp @ ${p.hp[0]} · ${Math.round(p.nm[1])} Nm @ ${p.nm[0]}${p.psi?' · '+p.psi.toFixed(1)+' psi':''}`:T.note||'Estimate';
+ const p=T.peak;setText($('#peaks'),T.mode==='pull'?Math.round(T.trace.at(-1)?.[0]||0)+' rpm':p?`Peak ${Math.round(p.hp[1])} hp @ ${p.hp[0]} · ${Math.round(p.nm[1])} Nm @ ${p.nm[0]}${p.psi?' · '+p.psi.toFixed(1)+' psi':''}`:T.note||'Estimate');
  if(T.mode==='pull'||T.mode==='idle'&&T.trace)dyno()}
 
 // ---- tuner assistant ---------------------------------------------------------

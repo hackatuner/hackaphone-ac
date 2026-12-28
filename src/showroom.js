@@ -50,6 +50,12 @@ function hotVersion(m) {
   return HOT.get(m);
 }
 
+const FLASH = new Map();
+function flashVersion(m) {
+  if (!FLASH.has(m)) { const h = m.clone(); h.emissive = new THREE.Color('#35e0ff'); FLASH.set(m, h); }
+  return FLASH.get(m);
+}
+
 export function classify(material, mesh) {
   const m = material.toLowerCase().replace(/-material$/, ''), n = mesh.toLowerCase(), both = m + ' ' + n;
   const lamp = /tail ?light|taillight|brakelight|brake_light|chmsl|3rd_?stop/.test(n) ? 'tail' : /head_?light|drl|foglight|foglamp/.test(n) ? 'head' : null;
@@ -105,6 +111,11 @@ function geometry(cache, key, mesh, release) {
     uv[j] = ax > ay && ax > az ? p[i + 1] : p[i];
     uv[j + 1] = az > ax && az > ay ? p[i + 1] : p[i + 2];
   }
+  // badge and grille groups carry their real texture coordinates, one per corner
+  mesh.g.forEach(([, , coords], k) => {
+    const group = groups[k];
+    if (coords && group) { const real = new Float32Array(bytes(coords)); if (real.length === group.count * 2) uv.set(real, group.start * 2); }
+  });
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.computeBoundingBox(); g.computeBoundingSphere();
   g.userData.names = parts.map((x) => x[0]);
@@ -120,14 +131,26 @@ function matrix(pos, rot, scale) {
   return new THREE.Matrix4().set(r[0] * scale[0], r[1] * scale[1], r[2] * scale[2], pos[0], r[3] * scale[0], r[4] * scale[1], r[5] * scale[2], pos[1], r[6] * scale[0], r[7] * scale[1], r[8] * scale[2], pos[2], 0, 0, 0, 1);
 }
 
-function makeMeshes(cache, model, data, release) {
+// one material per badge picture, shared by every mesh that uses it
+function decals(data, into) {
+  for (const [name, url] of Object.entries(data.textures || {})) {
+    if (into.has(name)) continue;
+    const map = new THREE.TextureLoader().load(url);
+    map.colorSpace = THREE.SRGBColorSpace; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.anisotropy = 8;
+    into.set(name, P({ map, transparent: true, alphaTest: .4, metalness: .35, roughness: .3, clearcoat: 1, polygonOffset: true, polygonOffsetFactor: -1 }));
+  }
+  return into;
+}
+
+function makeMeshes(cache, model, data, release, textures) {
   return data.instances.map(([part, name, pos, rot, scale]) => {
     const g = geometry(cache, model + '|' + name + '|' + data.meshes[name].v.length, data.meshes[name], release);
     const kinds = g.userData.names.map((m) => classify(m, name));
-    const mesh = new THREE.Mesh(g, kinds.map((k) => LIB[k]));
+    const textured = data.meshes[name].g.map(([material, , coords]) => (coords && textures?.get(material)) || null);
+    const mesh = new THREE.Mesh(g, kinds.map((k, i) => textured[i] || LIB[k]));
     mesh.matrixAutoUpdate = false;
     mesh.matrix.copy(matrix(pos, rot, scale));
-    mesh.userData = { part, name, kinds, key: model + '|' + name + '|' + data.meshes[name].v.length, box: g.boundingBox.clone().applyMatrix4(mesh.matrix) };
+    mesh.userData = { part, name, kinds, textured, key: model + '|' + name + '|' + data.meshes[name].v.length, box: g.boundingBox.clone().applyMatrix4(mesh.matrix) };
     return mesh;
   });
 }
@@ -269,7 +292,7 @@ function buildEnvironment(renderer, scene, name, reflectionsOnly) {
     scene.fog = new THREE.Fog(spec.bg, ...spec.fog);
   }
   scene.add(group);
-  const beds = [];
+  const beds = new Set();
   return {
     mirror: spec.mirror, shadow: spec.shadow, exposure: spec.exposure, far: spec.far,
     rollerBed(width) {
@@ -287,11 +310,12 @@ function buildEnvironment(renderer, scene, name, reflectionsOnly) {
       const edge = glow('#ff7a1a', 1.3);
       for (const x of [-(w / 2 + .1), w / 2 + .1]) box(bed, .035, .012, 1.06, edge, x, .01, 0);
       for (const z of [-.53, .53]) box(bed, w + .2, .012, .035, edge, 0, .01, z);
-      bed.userData.drums = drums; beds.push(bed);
+      bed.userData.drums = drums; bed.userData.width = width; beds.add(bed);
       return bed;
     },
+    dropBed(b) { b.removeFromParent(); free(b); beds.delete(b); },
     dispose() {
-      scene.remove(group); free(group); beds.forEach((b) => { b.removeFromParent(); free(b); }); beds.length = 0;
+      scene.remove(group); free(group); beds.forEach((b) => { b.removeFromParent(); free(b); }); beds.clear();
       target.dispose(); scene.environment = null;
     },
   };
@@ -320,13 +344,21 @@ export class Showroom {
     this.mirror.rotation.x = -Math.PI / 2; scene.add(this.mirror);
     this.shadow = flat(shade([[0, 'rgba(0,0,0,.92)'], [.55, 'rgba(0,0,0,.6)'], [1, 'rgba(0,0,0,0)']]), 1, .006);
     scene.add(this.shadow);
-    this.rollers = []; this.smoke = []; this.driven = 'R'; this.rollSpeed = 0; this.angle = 0; this.blowing = 0;
+    this.rollers = []; this.driven = 'R'; this.rollSpeed = 0; this.angle = 0; this.blowing = 0;
+    // a fixed set of smoke puffs, made once and reused
+    this.smoke = Array.from({ length: 30 }, () => {
+      const p = new THREE.Sprite(new THREE.SpriteMaterial({ map: puff, transparent: true, opacity: 0, depthWrite: false }));
+      p.visible = false; p.userData = { age: 0, drift: new THREE.Vector3() }; scene.add(p); return p;
+    });
+    this.decals = new Map(); this.flash = new Set(); this.flashLeft = 0; this.hot = new Set();
     this.paint = LIB.paint;
     this.stance = { F: {}, R: {} };
     this.wheels = []; this.flames = []; this.fire = 0; this.brake = 0; this.spin = true;
     this.center = new THREE.Vector3(0, .6, 0); this.size = 4.6;
     this.setEnvironment('showroom');
-    r.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.disposeCar(); this.lost?.(); });
+    r.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.paused = true; });
+    // the graphics driver came back: rebuild what lived on the card, then ask for the car again
+    r.domElement.addEventListener('webglcontextrestored', () => { this.disposeCar(); this.setEnvironment(this.environmentName); this.paused = false; this.lost?.(); });
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize(); this.view('hero', true);
     let last = performance.now();
@@ -359,9 +391,11 @@ export class Showroom {
   setCar(model, data, kindOfPart) {
     const fresh = model !== this.model;
     if (fresh) this.disposeCar();
+    const before = fresh ? null : new Set((this.meshes || []).map((m) => m.userData.name));
+    this.flash.clear();
     this.model = model;
     this.disposeFlames(); this.car.clear(); this.wheels = [];
-    let meshes = makeMeshes(this.geometries, model, data, true);
+    let meshes = makeMeshes(this.geometries, model, data, true, decals(data, this.decals));
     // some mods park spare pieces metres away from the car; they would drag the camera off it
     const centres = meshes.map((m) => m.userData.box.getCenter(new THREE.Vector3()));
     const middle = (k) => centres.map((c) => c[k]).sort((a, b) => a - b)[centres.length >> 1];
@@ -412,6 +446,9 @@ export class Showroom {
       this.hood = new THREE.Vector3(0, size.z * .62, size.y * .5 - .9);
     }
     this.setStance(this.stance);
+    // newly fitted pieces light up for a moment
+    const added = before ? meshes.filter((m) => !before.has(m.userData.name)) : [];
+    if (added.length && added.length < 60) { added.forEach((m) => this.flash.add(m)); this.flashLeft = 1.1; this.setHot(this.hot); }
     if (fresh) { this.controls.target.copy(this.center); this.view('hero', true); this.spin = true; }
   }
 
@@ -421,9 +458,11 @@ export class Showroom {
   }
 
   disposeCar() {
-    this.disposeFlames(); this.car.clear();
+    this.disposeFlames(); this.car.clear(); this.flash.clear();
     for (const g of this.geometries.values()) g.dispose();
-    this.geometries.clear(); this.meshes = []; this.wheels = []; this.chassis = null; this.model = null;
+    this.geometries.clear(); this.meshes = [];
+    for (const m of this.decals.values()) { m.map?.dispose(); m.dispose(); }
+    this.decals.clear(); this.wheels = []; this.chassis = null; this.model = null;
     this.renderer.renderLists.dispose();
     this.layRollers(); this.repair();
   }
@@ -442,16 +481,16 @@ export class Showroom {
   }
 
   layRollers() {
-    for (const r of this.rollers) r.removeFromParent();
-    this.rollers = [];
-    if (this.environmentName !== 'dyno' || !this.stageSet) return;
-    const list = this.wheels.filter((w) => this.driven.includes(w.key[0]));
-    for (const w of list) {
+    const list = this.environmentName === 'dyno' && this.stageSet ? this.wheels.filter((w) => this.driven.includes(w.key[0])) : [];
+    list.forEach((w, i) => {
       const side = w.home.x < 0 ? -1 : 1, offset = (this.stance[w.key[0]] || {}).offset || 0;
-      const bed = this.stageSet.rollerBed(w.width);
+      let bed = this.rollers[i];
+      if (bed && Math.abs(bed.userData.width - w.width) > .02) { this.stageSet.dropBed(bed); bed = null; }
+      if (!bed) { bed = this.rollers[i] = this.stageSet.rollerBed(w.width); this.scene.add(bed); }
+      bed.visible = true;
       bed.position.set(this.car.position.x + w.home.x + side * offset, 0, this.car.position.z - w.home.y);
-      this.scene.add(bed); this.rollers.push(bed);
-    }
+    });
+    for (let i = list.length; i < this.rollers.length; i++) this.rollers[i].visible = false;
   }
 
   setDrive(drive) {
@@ -466,8 +505,7 @@ export class Showroom {
   blow() { this.blowing = 5; this.flashLight = 1; }
   repair() {
     this.blowing = 0; this.flashLight = 0;
-    for (const p of this.smoke) { this.scene.remove(p); p.material.dispose(); }
-    this.smoke = [];
+    for (const p of this.smoke) p.visible = false;
     if (this.boom) this.boom.intensity = 0;
   }
 
@@ -476,18 +514,19 @@ export class Showroom {
     if (this.boom) { this.flashLight = Math.max(0, (this.flashLight || 0) - dt * 1.8); this.boom.intensity = this.flashLight * 40 * (.5 + Math.random()); if (this.hood) this.boom.position.copy(this.hood); }
     if (this.blowing > 0 && this.hood) {
       this.blowing -= dt;
-      if (this.smoke.length < 70 && Math.random() < dt * 26) {
-        const p = new THREE.Sprite(new THREE.SpriteMaterial({ map: puff, color: this.flashLight > .5 ? '#ffb070' : '#9aa0a8', transparent: true, opacity: 0, depthWrite: false }));
-        p.position.copy(this.hood).add(new THREE.Vector3((Math.random() - .5) * .9, 0, (Math.random() - .5) * .5));
-        p.userData = { age: 0, drift: new THREE.Vector3((Math.random() - .5) * .35, .45 + Math.random() * .5, (Math.random() - .5) * .35) };
-        this.scene.add(p); this.smoke.push(p);
+      const p = Math.random() < dt * 9 && this.smoke.find((x) => !x.visible);
+      if (p) {
+        p.visible = true; p.userData.age = 0; p.material.opacity = 0; p.material.color.set(this.flashLight > .5 ? '#ffb070' : '#9aa0a8');
+        p.position.copy(this.hood); p.position.x += (Math.random() - .5) * .9; p.position.z += (Math.random() - .5) * .5;
+        p.userData.drift.set((Math.random() - .5) * .35, .45 + Math.random() * .5, (Math.random() - .5) * .35);
       }
     }
-    for (let i = this.smoke.length - 1; i >= 0; i--) {
-      const p = this.smoke[i], d = p.userData;
+    for (const p of this.smoke) {
+      if (!p.visible) continue;
+      const d = p.userData;
       d.age += dt; p.position.addScaledVector(d.drift, dt); p.scale.setScalar(.25 + d.age * .6);
       p.material.opacity = Math.max(0, Math.min(.6, d.age * 2) * (1 - d.age / 3.5));
-      if (d.age > 3.5) { this.scene.remove(p); p.material.dispose(); this.smoke.splice(i, 1); }
+      if (d.age > 3.5) p.visible = false;
     }
   }
 
@@ -534,7 +573,8 @@ export class Showroom {
   }
 
   setHot(parts) {
-    for (const m of this.meshes || []) m.material = m.userData.kinds.map((k) => parts.has(m.userData.part) ? hotVersion(LIB[k]) : LIB[k]);
+    this.hot = parts;
+    for (const m of this.meshes || []) m.material = m.userData.kinds.map((k, i) => this.flash.has(m) ? flashVersion(LIB[k]) : parts.has(m.userData.part) ? hotVersion(LIB[k]) : m.userData.textured[i] || LIB[k]);
   }
 
   setBrake(v) { this.brake = v; }
@@ -559,6 +599,12 @@ export class Showroom {
     for (const w of this.wheels) w.spinner.rotation.x = this.driven.includes(w.key[0]) ? this.angle : 0;
     for (const bed of this.rollers) for (const drum of bed.userData.drums) drum.rotation.x = -this.angle * 1.6;
     this.smokeStep(dt);
+    if (this.flash.size) {
+      this.flashLeft -= dt;
+      const glowNow = .2 + .8 * Math.abs(Math.sin(this.flashLeft * 7));
+      for (const m of FLASH.values()) m.emissiveIntensity = glowNow;
+      if (this.flashLeft <= 0) { this.flash.clear(); this.setHot(this.hot); }
+    }
     for (const g of this.flames) {
       g.visible = this.fire > .02;
       if (!g.visible) continue;
