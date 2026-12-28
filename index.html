@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Hacka Beam Tune</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,Segoe UI,sans-serif;background:#101216;color:#e8eaed;display:grid;grid-template-columns:250px minmax(0,1fr) 440px;grid-template-rows:46px minmax(0,1fr);height:100vh}header{grid-column:1/-1;display:flex;gap:10px;align-items:center;padding:0 12px;border-bottom:1px solid #2a2f38}#sync{margin-left:auto}dialog{background:#171a20;color:#e8eaed;border:1px solid #343a45;border-radius:10px;width:640px}dialog input{flex:1;min-width:0}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.stat{background:#171a20;border-radius:8px;padding:8px}.stat b{display:block;font-size:18px}.gauge{position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,#7aa7ff,#2a2f38 50%,#f5761a);margin:6px 0 2px}.gauge i{position:absolute;top:-3px;width:4px;height:16px;background:#fff;border-radius:2px;transition:left .15s}.ends{display:flex;justify-content:space-between}
+aside,main,section{overflow:auto;padding:12px}aside{border-right:1px solid #2a2f38}section{border-left:1px solid #2a2f38}
+input,select,button{font:inherit;background:#1b1f26;color:inherit;border:1px solid #343a45;border-radius:6px;padding:6px 8px}
+button{cursor:pointer}button.go{background:#f5761a;border-color:#f5761a;color:#111;font-weight:600}button.on{border-color:#f5761a}
+.car{display:flex;gap:8px;align-items:center;padding:5px;border-radius:6px;cursor:pointer}.car:hover,.car.on{background:#222833}
+.car img{width:64px;height:36px;object-fit:cover;border-radius:4px}small,.dim{color:#98a1ae}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}h2{margin:4px 0}h3{margin:16px 0 6px;font-size:13px;color:#f5761a;text-transform:uppercase}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) 90px;gap:8px;align-items:center;padding:3px 0}
+.row select{width:100%}.row input[type=range]{width:100%;accent-color:#f5761a;padding:0}.chg>span:first-child{color:#f5761a;font-weight:600}
+svg{width:100%;background:#171a20;border-radius:8px;display:block}svg text{fill:#98a1ae;font-size:11px}
+#hero{width:100%;border-radius:8px}
+
+/* modern theme */
+:root{--bg:#0a0c11;--panel:#10131a;--card:#151922;--line:#232936;--text:#eef1f6;--mute:#8c96a8;--acc:#ff7a1a;--acc2:#ff3d6e}
+body{background:radial-gradient(900px 500px at 55% -10%,#1b2030 0,var(--bg) 70%);color:var(--text);font:14px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;grid-template-columns:270px minmax(0,1fr) 440px;grid-template-rows:56px minmax(0,1fr);overflow:hidden}
+*{scrollbar-width:thin;scrollbar-color:#2c3342 transparent}
+header{padding:0 18px;border-color:var(--line);background:#0e1117cc}header b{font-size:18px;letter-spacing:.3px;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+aside,section{background:#0e1117b3;border-color:var(--line)}aside{padding:14px 10px}main{padding:0 22px 30px}section{padding:14px}
+input,select,button{background:var(--card);border-color:var(--line);border-radius:10px;padding:8px 12px;transition:border-color .15s,background .15s,transform .1s}
+input:hover,select:hover,button:hover{border-color:#3b4457}input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}button:active{transform:scale(.97)}
+button.go{background:linear-gradient(90deg,var(--acc),var(--acc2));border:0;color:#fff;padding:9px 18px;box-shadow:0 6px 20px #ff5a3c40}
+#q{border-radius:999px}.car{padding:7px;border-radius:12px;gap:10px;border:1px solid transparent}.car:hover{background:var(--card)}.car.on{background:linear-gradient(90deg,#ff7a1a26,#ff3d6e0d);border-color:#ff7a1a66}.car img{width:72px;height:42px;border-radius:8px}
+.topbar{position:sticky;top:0;z-index:2;background:#0c0f15f5;margin:0 -22px 14px;padding:14px 22px 2px;border-bottom:1px solid var(--line)}.topbar h2{margin:0;font-size:24px;letter-spacing:-.3px}.topbar .bar{margin:10px 0}.topbar select{max-width:420px}#name{min-width:220px}
+.tabs{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px}.tabs button{border:0;background:none;padding:6px 18px;color:var(--mute)}.tabs button.on{background:#2a3140;color:var(--text)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-bottom:12px}.card h3{margin:0 0 8px}
+h3{color:var(--mute);font-size:11px;letter-spacing:1.4px}h3::before{content:"";display:inline-block;width:3px;height:11px;border-radius:2px;margin-right:8px;vertical-align:-1px;background:linear-gradient(var(--acc),var(--acc2))}
+.row{padding:5px 0;gap:14px}.row>span:last-child{font-variant-numeric:tabular-nums;text-align:right;color:#cfd6e2}
+input[type=range]{-webkit-appearance:none;appearance:none;height:6px;border:0;border-radius:6px;background:linear-gradient(90deg,var(--acc) var(--p,50%),#2a3140 var(--p,50%));cursor:pointer}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--acc);box-shadow:0 2px 8px #0009}
+svg{background:var(--card);border:1px solid var(--line);border-radius:14px}#hero{border-radius:16px;box-shadow:0 12px 30px #0007}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.stat b{font-size:20px;font-variant-numeric:tabular-nums}
+dialog{background:var(--panel);border-color:var(--line);border-radius:16px;padding:18px}dialog::backdrop{background:#000a}
+aside{overflow-x:hidden}.car>div{min-width:0;overflow-wrap:anywhere}.car img{flex:none}.topbar{background:#0c0f15}
+</style></head><body>
+<header><b>Hacka Beam Tune</b><span id="status" class="dim"></span><button id="update" class="go" hidden></button><button id="sync" hidden>Rescan / Sync Server Mods</button><button id="gear" hidden>Settings</button></header>
+<dialog id="dlg"><h3>Folders</h3><div id="paths"></div><div class="bar"><button id="savepaths" class="go">Save</button><button onclick="dlg.close()">Cancel</button></div></dialog>
+<aside><input id="q" placeholder="Search cars or mods" style="width:100%"><div id="count" class="dim" style="margin:6px 0"></div><div id="list"></div></aside>
+<main><div id="head"><h2>Pick a car</h2><p class="dim">Then choose parts, move the sliders and export.</p></div></main>
+<section id="view"></section>
+<script src="data/index.js"></script><script src="data/common.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+function el(t,a={},...k){const e=document.createElement(t);for(const[n,v]of Object.entries(a)){if(n.startsWith('on'))e[n]=v;else if(v!==undefined&&v!==false)e.setAttribute(n,v)}e.append(...k.filter(x=>x!=null));return e}
+let car,base,picked,vars,tab='tune',chosen={},allVars={},slots=[];
+
+function list(){const q=$('#q').value.toLowerCase();const l=$('#list');l.replaceChildren();
+ const f=INDEX.cars.filter(c=>(c.name+' '+c.model+' '+c.mods.join(' ')).toLowerCase().includes(q)).sort((a,b)=>a.base-b.base||a.name.localeCompare(b.name));
+ $('#count').textContent=f.length+' cars';
+ for(const c of f)l.append(el('div',{class:'car'+(car&&car.model===c.model?' on':''),onclick:()=>load(c)},c.img?el('img',{src:c.img,loading:'lazy'}):null,el('div',{},el('div',{},c.name),el('small',{},(c.base?'base car + mod parts':'mod car')+' · '+c.n+' configs'))))}
+$('#q').oninput=list;
+
+const api=()=>window.pywebview?.api;
+function load(c){const s=el('script',{src:'data/cars/'+c.file+'.js?'+Date.now()});s.onload=async()=>{const data=CAR;data.info=c;if(api())Object.assign(data.configs,await api().my_configs(data.model));car=data;
+ const n=Object.keys(car.configs);start(car.configs[car.default]?car.default:n[0]||'');list();s.remove()};document.body.append(s)}
+const part=k=>car.parts[k]||COMMON[k];
+const types=p=>[].concat(p.t);
+function flatten(pc){const o={...(pc.parts||{})};(function walk(n){if(!n||!n.children)return;for(const[id,c]of Object.entries(n.children)){o[c.path||id]=c.chosenPartName||'';walk(c)}})(pc.partsTree);return o}
+function start(name){const c=car.configs[name];const pc=c?c.pc:{};base={name,pc,parts:flatten(pc),vars:pc.vars||{},img:c&&c.img};picked={};vars={};render()}
+
+function resolve(){chosen={};slots=[];allVars={};const names=[...new Set([car.main,...Object.keys(car.parts),...car.common])].filter(part);
+ const by={};for(const k of names)for(const t of types(part(k)))(by[t]||=[]).push(k);
+ (function walk(k,path,depth,seen){const p=part(k);if(!p)return;for(const v of p.v||[])allVars[v[0]]=v;
+  for(const[id,allow,deny,def]of[...(p.s||[])].map(s=>[s[0],s[1],s[2],s[3],s[4]])){
+   const label=(p.s.find(s=>s[0]===id)||[])[4]||id, full=path+id+'/';
+   const opts=[...new Set(allow.flatMap(t=>by[t]||[]))].filter(o=>!types(part(o)).some(t=>deny.includes(t)));
+   let was=base.parts[full]??base.parts[id]??def??'';if(was&&!opts.includes(was))was=opts.includes(def)?def:'';
+   let now=picked[full]??was;if(now&&!opts.includes(now))now=was;
+   slots.push({id,full,label,opts,now,was,depth});
+   if(now){chosen[full]=now;if(!seen.has(now)&&depth<14)walk(now,full,depth+1,new Set([...seen,now]))}}})(car.main,'/',0,new Set([car.main]))}
+
+const num=x=>{const n=Number(x);return x!==''&&x!=null&&isFinite(n)?n:null};
+function val(n){const v=allVars[n];return num(vars[n])??num(base.vars[n])??(v?num(v[4]):null)}
+function shown(v,x){const[,, ,,, min,max,,,a,b]=v;return num(a)!=null&&num(b)!=null&&num(max)!==num(min)?+a+(x-min)/(max-min)*(b-a):x}
+const fmt=x=>x==null?'?':(Math.abs(x)>=100?x.toFixed(0):+x.toFixed(2)+'');
+
+const label=v=>([v[7],v[8]].find(t=>typeof t==='string'&&/[a-z]{2}/i.test(t))||v[0].replace(/^\$/,'').replace(/_/g,' '))+(/_F[LR]?$/.test(v[0])?' (front)':/_R[LR]?$/.test(v[0])?' (rear)':'');
+function render(){resolve();
+ const i=car.info, sel=el('select',{onchange:e=>start(e.target.value)},...(base.name?[]:[el('option',{value:''},'Stock parts')]),...Object.entries(car.configs).map(([n,c])=>el('option',{value:n,selected:n===base.name&&'selected'},n+' ('+c.from+')')));
+ const name=el('input',{id:'name',placeholder:'New config name',value:$('#name')?.dataset.car===car.model?$('#name').value:''});name.dataset.car=car.model;
+ const tabs=['tune','parts','changes'].map(t=>el('button',{class:tab===t?'on':'',onclick:()=>{tab=t;render()}},t[0].toUpperCase()+t.slice(1)));
+ const m=$('main'),y=m.scrollTop,body=el('div');
+ m.replaceChildren(el('div',{class:'topbar'},el('h2',{},i.name),el('small',{},'From: '+i.mods.join(', ')),el('div',{class:'bar'},el('span',{},'Start from'),sel),el('div',{class:'bar'},name,el('button',{class:'go',onclick:save},'Export to BeamNG'),el('span',{id:'msg'})),el('div',{class:'bar'},el('div',{class:'tabs'},...tabs))),body);
+ if(tab==='tune'){const g={};for(const v of Object.values(allVars)){if(v[1]!=='range'||num(v[5])==null||num(v[6])==null||val(v[0])==null)continue;(g[v[3]||'Other']||=[]).push(v)}
+  for(const[cat,vs]of Object.entries(g).sort()){const card=el('div',{class:'card'},el('h3',{},cat));body.append(card);for(const v of vs){const lo=Math.min(v[5],v[6]),hi=Math.max(v[5],v[6]),x=val(v[0]);
+   const out=el('span',{},fmt(shown(v,x))+' '+(v[2]||''));const changed=()=>vars[v[0]]!==undefined;
+   const row=el('div',{class:'row'+(changed()?' chg':'')},el('span',{title:v[0]},label(v)),el('input',{type:'range',min:lo,max:hi,step:(hi-lo)/200||1,value:x,oninput:e=>{vars[v[0]]=+e.target.value;out.textContent=fmt(shown(v,+e.target.value))+' '+(v[2]||'');row.classList.add('chg');draw()}}),out);card.append(row)}}
+  if(!Object.keys(g).length)body.append(el('p',{class:'dim'},'These parts have no tuning sliders. Try adjustable suspension, differential or gearbox parts.'))}
+ else if(tab==='parts'){const card=el('div',{class:'card'});body.append(card);for(const s of slots){if(!s.opts.length)continue;
+   card.append(el('div',{class:'row'+(s.now!==s.was?' chg':''),style:'grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)'},el('span',{style:'padding-left:'+s.depth*12+'px'},String(s.label)),el('select',{onchange:e=>{picked[s.full]=e.target.value;render()}},el('option',{value:''},'(empty)'),...s.opts.map(o=>el('option',{value:o,selected:o===s.now&&'selected'},String(part(o).n||o))).sort((a,b)=>a.text.localeCompare(b.text)))))}}
+ else{const c=changes();body.append(...(c.length?c.map(t=>el('p',{},t)):[el('p',{class:'dim'},'No changes yet.')]))}
+ m.scrollTop=y;draw()}
+
+function changes(){const out=[];for(const s of slots)if(s.now!==s.was)out.push(s.label+': '+(part(s.was)?.n||'(empty)')+' → '+(part(s.now)?.n||'(empty)'));
+ for(const n in vars){const v=allVars[n];if(v)out.push(label(v)+': '+fmt(shown(v,num(base.vars[n])??num(v[4])))+' → '+fmt(shown(v,vars[n]))+' '+(v[2]||''))}return out}
+
+const NS='http://www.w3.org/2000/svg';
+function s(t,a,text){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(text!=null)e.textContent=text;return e}
+function find(word,end){const n=Object.keys(allVars).find(k=>new RegExp(word,'i').test(k)&&new RegExp('_?'+end+'[LR]?$').test(k));return n&&val(n)!=null?shown(allVars[n],val(n)):null}
+function wheels(){const g=s('svg',{viewBox:'0 0 360 170'});
+ [['F','Front',20],['R','Rear',105]].forEach(([e,label,y])=>{const c=find('camber',e),t=find('toe',e);g.append(s('text',{x:8,y:y-6},label+'  camber '+fmt(c)+'  toe '+fmt(t)));
+  const ang=(x,k)=>x==null?0:(x>0.8&&x<1.2?(x-1)*300:x*k);
+  [[60,-1],[140,1]].forEach(([x,d])=>g.append(s('rect',{x:x-9,y,width:18,height:52,rx:5,fill:'#f5761a',transform:`rotate(${Math.max(-20,Math.min(20,ang(c,3)*d))} ${x} ${y+52})`})));
+  [[240,1],[310,-1]].forEach(([x,d])=>g.append(s('rect',{x:x-9,y,width:18,height:52,rx:5,fill:'#7aa7ff',transform:`rotate(${Math.max(-20,Math.min(20,ang(t,8)*d))} ${x} ${y+26})`})))});
+ g.append(s('text',{x:66,y:167},'from behind'),s('text',{x:250,y:167},'from above'),s('text',{x:150,y:14},'angles exaggerated'));return g}
+function chart(lines,xl,xmax){const g=s('svg',{viewBox:'0 0 360 190'}),ymax=Math.max(1,...lines.flatMap(l=>l.p.map(p=>p[1])));
+ const X=x=>34+x/xmax*316,Y=y=>165-y/ymax*145;
+ for(let i=0;i<=4;i++){g.append(s('line',{x1:34,x2:350,y1:Y(ymax*i/4),y2:Y(ymax*i/4),stroke:'#2a2f38'}),s('text',{x:2,y:Y(ymax*i/4)+4},Math.round(ymax*i/4)),s('text',{x:X(xmax*i/4)-10,y:179},Math.round(xmax*i/4)))}
+ lines.forEach((l,i)=>{g.append(s('polyline',{points:l.p.map(p=>X(p[0])+','+Y(p[1])).join(' '),fill:'none',stroke:l.c,'stroke-width':2}));if(l.n)g.append(s('text',{x:40+i*90,y:12,style:'fill:'+l.c},l.n))});
+ g.append(s('text',{x:310,y:189},xl));return g}
+const res=x=>typeof x==='string'?(x[0]==='$'&&x[1]!=='='?val(x):num(x)):num(x);
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+function interp(t,x){if(!t.length)return 0;if(x<=t[0][0])return t[0][1];for(let i=1;i<t.length;i++)if(x<=t[i][0]){const[a,b]=[t[i-1],t[i]];return a[1]+(b[1]-a[1])*(x-a[0])/((b[0]-a[0])||1)}return t[t.length-1][1]}
+const findVar=re=>{const n=Object.keys(allVars).find(k=>re.test(k));return n&&val(n)!=null?n:null};
+const delta=n=>{if(!n)return 0;const d=num(allVars[n][4]);return d==null?0:val(n)-d};
+let nitrous=true;
+function model(){
+ const on=Object.entries(chosen).map(([path,k])=>({path,k,p:part(k),slot:path.split('/').slice(-2)[0]})).filter(x=>x.p);
+ const last=key=>on.filter(x=>x.p[key]).pop();
+ const merged=key=>Object.assign({},...on.map(x=>x.p[key]).filter(Boolean));
+ const M={on,notes:[]};
+ // wheels and tyres
+ const wheels=[];for(const x of on)for(const w of x.p.wr||[])wheels.push(w);
+ const ys={};for(const x of on)for(const[n,y]of Object.entries(x.p.ny||{}))if(y)ys[n]=y;
+ const end={F:{},R:{}};
+ for(const x of on){const t=x.p.tire;if(!t)continue;const names=(x.p.wr||[]).map(w=>w[0]);
+  const e=names.length?names.map(n=>n[0]):/_F(_|$)/.test(x.k)||/_F$/.test(x.slot)?['F']:/_R(_|$)/.test(x.k)||/_R$/.test(x.slot)?['R']:['F','R'];
+  for(const k of e)if(end[k])Object.assign(end[k],t)}
+ for(const e of['F','R']){const t=end[e],o=end[e==='F'?'R':'F'];t.r??=o.r??0.33;t.w??=o.w??0.23;t.mu??=o.mu??1}
+ M.tire=end;
+ // weight and balance
+ let m=0,my=0;for(const x of on)if(x.p.m){m+=x.p.m[0];my+=x.p.m[1]}
+ const axle={F:[],R:[]};let wheelMass=0;const seen=new Set();
+ const hub=p=>{const h=Object.entries(ys).filter(([n])=>n.startsWith(p)&&/^.h\d/.test(n)).map(x=>x[1]);const w=h.length?h:Object.entries(ys).filter(([n])=>n.startsWith(p)&&/^.w\d/.test(n)).map(x=>x[1]);return w.length?w.reduce((a,b)=>a+b,0)/w.length:null};
+ const at={F:hub('f'),R:hub('r')};
+ for(const[n,node,wm]of wheels){if(seen.has(n))continue;seen.add(n);wheelMass+=wm;const e=n[0],pos=ys[node]??at[e];if(axle[e]&&pos!=null){axle[e].push(at[e]??pos);my+=wm*(at[e]??pos);m+=wm}}
+ const fuelVar=findVar(/^\$fuel$/i),fuel=fuelVar?Math.max(0,val(fuelVar))*0.75:0;
+ M.mass=m>300?m+fuel:null;
+ const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+ M.front=null;if(M.mass&&axle.F.length&&axle.R.length){const f=(avg(axle.R)-my/m)/(avg(axle.R)-avg(axle.F));if(f>0.25&&f<0.75)M.front=f}
+ // drivetrain
+ const dev={};for(const x of on)for(const[n,input,w]of x.p.pt||[])dev[n]={input,w};
+ const powered=n=>{for(let i=0;i<20&&dev[n];i++){n=dev[n].input;if(/^mainEngine|Motor/i.test(n))return true}return false};
+ const driven=new Set(Object.keys(dev).filter(n=>dev[n].w&&powered(n)).map(n=>dev[n].w[0]));
+ M.drive=driven.size===2?'AWD':driven.has('F')?'FWD':driven.has('R')?'RWD':null;
+ // engine and boost
+ const eng=last('tq');M.eng=eng;
+ if(eng){const tq=eng.p.tq,red=val('$revLimiterRPM')||Math.max(...tq.filter(p=>p[1]>0).map(p=>p[0]));M.red=red;
+  const tb=last('tb')?merged('tb'):null,sc=last('sc')?merged('sc'):null,nos=merged('nos');
+  const wg=tb?(res(tb.ws)??Math.max(0,...(tb.p||[]).map(p=>p[1]))):0;
+  const add=on.flatMap(x=>x.p.tadd||[]),mul=on.flatMap(x=>x.p.tmul||[]);
+  const nosHp=res(nos.addedPower)||0,cut=res(nos.cutInRPM)||3000;
+  M.curve=[];M.base=[];M.boost=0;M.nos=nosHp;
+  for(let rpm=500;rpm<=red;rpm+=100){let t=interp(tq,rpm);for(const a of add)t+=interp(a,rpm);for(const u of mul)t*=interp(u,rpm)||1;
+   M.base.push([rpm,Math.max(0,t)]);
+   let psi=0,k=1;
+   if(tb){const eff=tb.e?.length?interp(tb.e.map(r=>[r[0],r[1]]),rpm):0.8,ex=tb.e?.length&&tb.e[0].length>2?interp(tb.e.map(r=>[r[0],r[2]]),rpm):clamp((rpm-1500)/2500,0,1);
+    const p=Math.max(0,wg)*clamp(ex*1.2,0,1);psi+=p;k*=1+p/14.7*eff}
+   if(sc){const p=(res(sc.pressurePSIPer1kRPM)||0)*rpm/1000;psi+=p;k*=(1+p/14.7*0.8)*(1-(res(sc.crankLossPer1kRPM)||0)*rpm/1000)}
+   t=Math.max(0,t*k);if(nitrous&&nosHp&&rpm>=cut)t+=nosHp*7127/rpm;
+   M.boost=Math.max(M.boost,psi);M.curve.push([rpm,t])}
+  M.hp=Math.max(...M.curve.map(p=>p[1]*p[0]/7127));M.nm=Math.max(...M.curve.map(p=>p[1]))}
+ // gearing
+ const gb=last('gr'),fds=on.flatMap(x=>Object.entries(x.p.fd||{}));
+ const ratio=Object.fromEntries(fds),wheel=Object.keys(dev).filter(n=>dev[n].w&&powered(n)).sort((a,b)=>(dev[b].w[0]==='R')-(dev[a].w[0]==='R'))[0];
+ let fd=1,found=false;for(let n=wheel,i=0;n&&dev[n]&&i<20;n=dev[n].input,i++){const r=res(ratio[n]);if(r){fd*=r;if(r!==1)found=true}}
+ M.fd=found?fd:null;M.gears=gb?[].concat(gb.p.gr).map(res).filter(r=>r>0):[];
+ M.grip=(end.F.mu+end.R.mu)/2*(1+0.6*((end.F.w+end.R.w)/2-0.23));
+ // acceleration run
+ M.t60=M.top=null;
+ if(M.mass&&M.curve?.length&&M.gears.length&&M.fd){const front=M.front??0.52,share=M.drive==='AWD'?1:M.drive==='FWD'?front-0.08:1-front+0.1;
+  const r=(M.drive==='FWD'?end.F:end.R).r,hi=M.curve[M.curve.length-1][0];
+  let v=0,g=0,wait=0;const dt=0.02;
+  const force=(i,v)=>{let rpm=v/r*M.gears[i]*M.fd*9.549;if(rpm>hi)return 0;rpm=Math.max(rpm,Math.min(3500,hi*0.6));return interp(M.curve,rpm)*M.gears[i]*M.fd*0.87/r};
+  for(let t=0;t<120;t+=dt){if(g<M.gears.length-1&&force(g+1,v)>force(g,v)){g++;wait=0.15}
+   let F=wait>0?0:Math.min(force(g,v),M.grip*1.05*share*M.mass*9.81);wait-=dt;
+   const before=v;v=Math.max(0,v+(F-0.43*v*v-0.015*M.mass*9.81)/(M.mass*1.06)*dt);
+   if(M.t60==null&&v>=26.82)M.t60=t;
+   M.top=Math.max(M.top||0,v);if(t>10&&wait<=0&&Math.abs(v-before)<0.001)break}
+  M.top*=2.23694}
+ // handling tendency: positive leans to understeer
+ const stiff=e=>['spring','arb_spring','arb'].reduce((a,n)=>{const k=findVar(new RegExp('^\\$'+n+'_'+e+'$','i'));return a+(k?Math.abs(val(k)):0)},0);
+ const sf=stiff('F'),sr=stiff('R'),front=M.front??0.52;
+ M.springs=sf>0&&sr>0;
+ M.balance=clamp((front-0.5)*2.5+(M.springs?(sf/(sf+sr)-front)*2:0)+(end.R.w-end.F.w)*3,-1,1);
+ // ride height from any height sliders (metres)
+ M.drop={F:0,R:0};M.hasHeight=false;
+ for(const e of['F','R']){const k=findVar(new RegExp('(ride_?height|spring_?height|springheight|height)\\w*_'+e+'$','i'));if(k){M.hasHeight=true;M.drop[e]=delta(k)}}
+ const has=re=>on.find(x=>re.test(x.slot)&&!/sound|design|light|decal|skin|delete|none/i.test(x.slot+x.k));
+ const changed=x=>x&&slots.some(z=>z.full===x.path&&z.now!==z.was);
+ M.aero={wing:has(/spoiler|wing$|_wing_|gtwing/i),splitter:has(/splitter|frontlip|_lip_F/i),skirt:has(/skirt/i),diffuser:has(/diffuser/i),hood:has(/(^|_)hood($|_)/i)};
+ M.changed=Object.fromEntries(Object.entries(M.aero).map(([k,x])=>[k,!!changed(x)]));
+ M.changed.wheels=slots.some(z=>z.now!==z.was&&/wheel|tire|hub/i.test(z.id));
+ M.changed.body=slots.some(z=>z.now!==z.was&&/bumper|fender|body|trunk|roof/i.test(z.id));
+ return M}
+
+function side(M){const g=s('svg',{viewBox:'0 0 400 150'}),PX=78,ground=132;
+ const rf=M.tire.F.r*PX,rr=M.tire.R.r*PX,xf=92,xr=308;
+ const df=clamp(M.drop.F*PX*1.8,-18,18),dr=clamp(M.drop.R*PX*1.8,-18,18);
+ const yf=ground-rf-df,yr=ground-rr-dr,tilt=Math.atan2(yr-yf,xr-xf)*180/Math.PI;
+ const c=k=>M.changed[k]?'#f5761a':'#8b95a5';
+ g.append(s('line',{x1:0,x2:400,y1:ground,y2:ground,stroke:'#3a414d'}));
+ const body=s('g',{transform:`translate(0 ${(yf+yr)/2-105}) rotate(${tilt} 200 105)`});
+ body.append(s('path',{d:'M40 108 Q38 82 62 78 L128 70 Q160 38 208 38 Q255 38 288 66 L352 72 Q366 76 362 108 L338 108 A30 30 0 0 0 278 108 L122 108 A30 30 0 0 0 62 108 Z',fill:'#2b323e',stroke:c('body'),'stroke-width':2}),
+  s('path',{d:'M140 68 Q166 45 206 45 L206 68 Z M214 45 Q248 46 272 67 L214 68 Z',fill:'#171a20'}));
+ const A=M.aero;
+ if(A.wing)body.append(s('path',{d:'M330 70 L336 52 M354 72 L358 52 M318 51 L374 49',stroke:c('wing'),'stroke-width':4,fill:'none'}));
+ if(A.splitter)body.append(s('path',{d:'M24 110 L64 110',stroke:c('splitter'),'stroke-width':4}));
+ if(A.skirt)body.append(s('path',{d:'M124 111 L276 111',stroke:c('skirt'),'stroke-width':4}));
+ if(A.diffuser)body.append(s('path',{d:'M340 109 L372 101',stroke:c('diffuser'),'stroke-width':4}));
+ if(A.hood)body.append(s('path',{d:'M64 76 L126 68',stroke:c('hood'),'stroke-width':3}));
+ g.append(body);
+ for(const[x,y,r]of[[xf,ground-rf,rf],[xr,ground-rr,rr]])g.append(s('circle',{cx:x,cy:y,r,fill:'#0b0d10',stroke:c('wheels'),'stroke-width':2}),s('circle',{cx:x,cy:y,r:r*0.62,fill:'#59616f'}),s('circle',{cx:x,cy:y,r:r*0.15,fill:'#171a20'}));
+ g.append(s('text',{x:6,y:147},'Front'),s('text',{x:374,y:147},'Rear'),s('text',{x:100,y:147},`tire ⌀ ${(M.tire.F.r*78.74).toFixed(1)}″ / ${(M.tire.R.r*78.74).toFixed(1)}″`+(M.hasHeight?` · height change ${(M.drop.F*1000).toFixed(0)} / ${(M.drop.R*1000).toFixed(0)} mm`:' · no height slider')));
+ return g}
+function topView(M){const g=s('svg',{viewBox:'0 0 400 190'});const c=k=>M.changed[k]?'#f5761a':'#8b95a5';
+ g.append(s('path',{d:'M55 60 Q60 40 100 38 L320 40 Q362 44 362 95 Q362 146 320 150 L100 152 Q60 150 55 130 Q44 95 55 60 Z',fill:'#222833',stroke:c('body'),'stroke-width':2}));
+ if(M.aero.wing)g.append(s('rect',{x:340,y:42,width:14,height:106,rx:3,fill:c('wing')}));
+ if(M.aero.splitter)g.append(s('rect',{x:36,y:55,width:10,height:80,rx:3,fill:c('splitter')}));
+ const on=e=>M.drive==='AWD'||M.drive===(e==='F'?'FWD':'RWD');
+ const line=(d,lit)=>s('path',{d,fill:'none',stroke:lit?'#6fd08c':'#3a414d','stroke-width':lit?6:3,'stroke-dasharray':lit?'10 5':'none'});
+ g.append(line('M100 95 L200 95',on('F')),line('M200 95 L300 95',on('R')),line('M100 42 L100 148',on('F')),line('M300 42 L300 148',on('R')),s('rect',{x:125,y:76,width:56,height:38,rx:6,fill:'#59616f'}),s('text',{x:135,y:99,style:'fill:#fff'},'engine'));
+ for(const[e,x]of[['F',100],['R',300]]){const t=M.tire[e],w=t.w*78,len=t.r*2*78,toe=find('toe',e),cam=find('camber',e);
+  const ang=v=>v==null?0:(v>0.8&&v<1.2?(v-1)*200:v*5);
+  for(const[y,d]of[[36,1],[154,-1]])g.append(s('rect',{x:x-len/2,y:y-w/2,width:len,height:w,rx:4,fill:'#0b0d10',stroke:c('wheels'),'stroke-width':2,transform:`rotate(${clamp(ang(toe)*d,-20,20)} ${x} ${y})`}));
+  g.append(s('text',{x:x-44,y:182},`${e==='F'?'Front':'Rear'} ${Math.round(t.w*1000)} mm · cam ${fmt(cam)}`))}
+ g.append(s('text',{x:6,y:14},'Drivetrain: '+(M.drive||'not detected')),s('text',{x:300,y:14},'toe exaggerated'));return g}
+
+const stat=(label,value)=>el('div',{class:'stat'},el('small',{},label),el('b',{},value));
+function gauge(left,right,pos){return el('div',{},el('div',{class:'gauge'},el('i',{style:`left:calc(${clamp(pos,0,1)*100}% - 2px)`})),el('div',{class:'ends'},el('small',{},left),el('small',{},right)))}
+function draw(){const v=$('#view'),y=v.scrollTop;v.replaceChildren();const M=model();
+ if(base.img||car.info.img)v.append(el('img',{id:'hero',src:base.img||car.info.img}),el('small',{},'Saved preview of the starting car, not your edits'));
+ v.append(el('h3',{},'Live schematic'),side(M),el('div',{style:'height:6px'}),topView(M),el('small',{},'A generic body, not this car. Orange marks parts you changed.'));
+ v.append(el('h3',{},'Alignment'),wheels());
+ v.append(el('h3',{},'Handling & weight (estimates)'),el('div',{class:'stats'},
+  stat('Weight',M.mass?Math.round(M.mass*2.2046)+' lb':'n/a'),stat('Front / rear',M.front!=null?Math.round(M.front*100)+' / '+Math.round(100-M.front*100):'n/a'),stat('Tire grip',M.grip.toFixed(2)),
+  stat('0–60 mph',M.t60!=null?M.t60.toFixed(1)+' s':'n/a'),stat('Top speed',M.top?Math.round(M.top)+' mph':'n/a'),stat('Peak power',M.hp?Math.round(M.hp)+' hp':'n/a')),
+  gauge('Oversteer','Understeer',0.5+M.balance/2),el('small',{},(M.springs?'From weight, spring and sway bar rates, and tire widths.':'From weight and tire widths only. This setup has no front and rear spring sliders.')+' Aero downforce is not modelled.'));
+ const fitted=Object.entries(M.aero).filter(([,x])=>x).map(([,x])=>x.p.n||x.k);
+ v.append(el('div',{},el('small',{},'Aero parts fitted: '+(fitted.join(', ')||'none found'))));
+ if(M.eng){const hp=c=>c.map(p=>[p[0],p[1]*p[0]/7127]),max=M.curve.at(-1)?.[0]||M.red;
+  v.append(el('h3',{},'Engine curve with bolt-ons (estimate)'),chart([{n:'Torque Nm',c:'#f5761a',p:M.curve},{n:'Power hp',c:'#7aa7ff',p:hp(M.curve)},{n:'hp before boost',c:'#556070',p:hp(M.base)}],'rpm',max),
+   el('small',{},(M.eng.p.n||M.eng.k)+` · peak ${Math.round(M.nm)} Nm · boost up to ${M.boost.toFixed(1)} psi`));
+  if(M.nos)v.append(el('label',{style:'display:block'},el('input',{type:'checkbox',checked:nitrous&&'checked',onchange:e=>{nitrous=e.target.checked;draw()}}),` Include nitrous (+${Math.round(M.nos)} hp)`))}
+ if(M.gears.length&&M.fd&&M.red){const spd=r=>M.red/(r*M.fd)*2*Math.PI*M.tire.R.r*60/1609.34,cols=['#f5761a','#7aa7ff','#6fd08c','#e57ac0','#e8d15a','#8be0e0'];
+  v.append(el('h3',{},'Speed in each gear (estimate)'),chart(M.gears.map((r,i)=>({c:cols[i%6],p:[[0,0],[spd(r),M.red]]})),'mph',Math.max(...M.gears.map(spd))),el('small',{},M.gears.map((r,i)=>(i+1)+': '+Math.round(spd(r))).join('  ·  ')+' mph, final drive '+fmt(M.fd)))}
+ v.append(el('h3',{},'Changes ('+changes().length+')'),...changes().map(t=>el('div',{},el('small',{},t))));v.scrollTop=y}
+
+function buildConfig(){const parts={...base.parts};
+ for(const sl of slots){if(picked[sl.full]===undefined||sl.now===sl.was)continue;
+  const dup=slots.filter(x=>x.id===sl.id).length>1;
+  if(sl.full in parts)parts[sl.full]=sl.now;else if(dup)parts[sl.full]=sl.now;else parts[sl.id]=sl.now}
+ const pc={...base.pc,format:2,model:car.model,mainPartName:car.main,parts,vars:{...base.vars,...vars}};delete pc.partsTree;delete pc.Configuration;return pc}
+
+const idb=(mode,fn)=>new Promise((ok,no)=>{const r=indexedDB.open('beamtuner',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onerror=()=>no(r.error);r.onsuccess=()=>{const q=fn(r.result.transaction('k',mode).objectStore('k'));q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)}});
+let dir;
+async function folder(){if(!dir)try{dir=await idb('readonly',s=>s.get('dir'))}catch{}
+ if(dir&&await dir.requestPermission({mode:'readwrite'})==='granted')return dir;
+ alert('Next, pick your BeamNG "vehicles" folder.');
+ const d=await showDirectoryPicker({id:'vehicles',mode:'readwrite'});if(d.name!=='vehicles')throw Error('Pick the folder named "vehicles".');
+ dir=d;try{await idb('readwrite',s=>s.put(d,'dir'))}catch{}return d}
+async function write(d,name,data){const w=await(await d.getFileHandle(name,{create:true})).createWritable();await w.write(data);await w.close()}
+async function saveApp(msg,name,json){const img=base.img||car.info.img;let r=await api().export(car.model,name,json,img,false);
+ if(r.exists){if(!confirm('"'+r.name+'" already exists for this car. Replace it?'))return;r=await api().export(car.model,name,json,img,true)}
+ if(r.error){msg.textContent='Could not save: '+r.error;return}
+ car.configs[r.name]={pc:JSON.parse(json),img,from:'Yours'};msg.textContent='Saved to '+r.path}
+async function save(){const msg=$('#msg'),name=$('#name').value.trim().replace(/[\\/:*?"<>|]/g,'').replace(/\.+$/,'');
+ if(!name){msg.textContent='Type a config name first.';return}
+ const json=JSON.stringify(buildConfig(),null,2);
+ if(api())return saveApp(msg,name,json);
+ if(!window.showDirectoryPicker){const a=el('a',{href:URL.createObjectURL(new Blob([json])),download:name+'.pc'});a.click();msg.textContent='Downloaded. Move it into your BeamNG vehicles folder, under '+car.model;return}
+ try{const d=await(await folder()).getDirectoryHandle(car.model,{create:true});
+  let exists=true;try{await d.getFileHandle(name+'.pc')}catch{exists=false}
+  if(exists&&!confirm('"'+name+'" already exists for this car. Replace it?'))return;
+  await write(d,name+'.pc',json);
+  const img=base.img||car.info.img;if(img&&!exists)try{let has=true;try{await d.getFileHandle(name+'.jpg')}catch{has=false}if(!has)await write(d,name+'.jpg',await(await fetch(img)).blob())}catch{}
+  msg.textContent='Saved. It is in the vehicle selector under '+car.info.name+'.'}
+ catch(e){msg.textContent=e.name==='AbortError'?'Export cancelled.':'Could not save: '+e.message}}
+const fill=r=>r.style.setProperty('--p',((r.value-r.min)/((r.max-r.min)||1)*100)+'%');
+new MutationObserver(()=>document.querySelectorAll('main input[type=range]').forEach(fill)).observe($('main'),{childList:true,subtree:true});
+document.addEventListener('input',e=>{if(e.target.type==='range')fill(e.target)});
+for(const c of INDEX.cars)c.name=c.name.replace(/vehiclesData\.(\w+)\.\w+/g,(m,x)=>x[0].toUpperCase()+x.slice(1).replace(/_/g,' '));
+list();
+window.addEventListener('pywebviewready',()=>{const sync=$('#sync'),gear=$('#gear'),status=$('#status'),dlg=$('#dlg');sync.hidden=gear.hidden=false;
+ const labels={vehicles:'BeamNG vehicles folder (configs are saved here)',launcher:'BeamMP launcher folder (has Launcher.log)',content:'Game vehicles folder (BeamNG.drive\\content\\vehicles)'};
+ gear.onclick=async()=>{const cur=await api().get_settings(),box=$('#paths');box.replaceChildren(...Object.entries(labels).map(([k,t])=>{const i=el('input',{'data-k':k,value:cur[k]});return el('div',{},el('small',{},t),el('div',{class:'bar'},i,el('button',{onclick:async()=>{const d=await api().browse();if(d)i.value=d}},'Browse')))}));dlg.showModal()};
+ $('#savepaths').onclick=async()=>{await api().save_settings(Object.fromEntries([...document.querySelectorAll('#paths input')].map(i=>[i.dataset.k,i.value])));dlg.close();if(car)load(car.info)};
+ sync.onclick=async()=>{if(!confirm('Rescan the mods from the last server you joined? This can take a few minutes. Unsaved edits are lost.'))return;sync.disabled=true;await api().sync();
+  const poll=setInterval(async()=>{const st=await api().status();if(st.running){status.textContent=`Scanning ${st.done}/${st.total}: ${st.text}`;return}clearInterval(poll);sync.disabled=false;
+   if(st.error){status.textContent='Sync failed: '+st.error;return}
+   const r=st.result;sessionStorage.setItem('note',`Synced ${r.cars} cars from ${r.mods} mods (server joined ${r.joined}). ${r.missing} not downloaded, ${r.unreadable} files unreadable.`);location.reload()},700)};
+ status.textContent=sessionStorage.getItem('note')||INDEX.cars.length+' cars · database from '+INDEX.built;
+ api().check_update?.().then(u=>{const b=$('#update');if(!u.new)return;b.textContent='Update to version '+u.new;b.hidden=false;
+  b.onclick=async()=>{if(!confirm('Install version '+u.new+'?\n\n'+(u.notes||'')))return;b.disabled=true;const r=await api().install_update();
+   if(r.error){status.textContent='Update failed: '+r.error;b.disabled=false;return}b.textContent='Close and reopen the app to finish'}});
+ api().get_settings().then(c=>{if(!c.vehicles){status.textContent='BeamNG folder not found. Open Settings.'}})});
+</script></body></html>
