@@ -58,7 +58,7 @@ function render(){resolve();
  const tabs=[['tune','Tune'],['parts','Parts'],['data','Telemetry'],['changes','Changes']].map(([t,l])=>el('button',{class:tab===t?'on':'',onclick:()=>{tab=t;render()}},l,t==='changes'&&changedCount()?el('em',{},String(changedCount())):null));
  m.replaceChildren(el('div',{class:'topbar'},el('div',{class:'title'},el('h2',{},i.name),el('small',{},i.mods.join(', '))),
    el('div',{class:'bar'},configMenu(),name,el('button',{class:'go',onclick:save},'Export to BeamNG')),el('div',{id:'msg'}),
-   el('div',{id:'stats'}),el('div',{class:'tabs'},...tabs)),body);
+   el('div',{id:'stats'}),el('div',{class:'tabs'},...tabs)),assistant(),body);
  if(tab==='tune'){body.append(el('div',{class:'card'},swatches()));const g={};
   for(const v of Object.values(allVars)){if(v[1]!=='range'||num(v[5])==null||num(v[6])==null||val(v[0])==null)continue;(g[v[3]||'Other']||=[]).push(v)}
   for(const[c,vs]of Object.entries(g).sort())body.append(el('div',{class:'card'},el('h3',{},c),...vs.map(slider)));
@@ -77,10 +77,11 @@ function partsTab(body){const grid=el('div',{class:'slots'});
  body.append(el('input',{class:'search',placeholder:'Search parts…',value:partQuery,oninput:e=>{partQuery=e.target.value;fill()}}),el('div',{class:'chips'},...chips.filter(Boolean)),grid);fill()}
 
 const thumbs=new Map();
+$('#gal').addEventListener('close',()=>{V3.gallery=null;show?.dropThumbs()});
 async function partPicture(name){const key=car.model+'|'+name;if(thumbs.has(key))return thumbs.get(key);let url=null;const model_=car.model;
- const data=await fetch3d(car.model,car.info.mods,[['/',name]]);
+ const data=await fetch3d(car.model,car.info.mods,[['/',name]]);if(model_!==car.model)return null;
  if(data&&!data.error&&data.instances.length&&show){const seen=new Set();url=show.picture(model_,{...data,instances:data.instances.filter(i=>!seen.has(i[1])&&seen.add(i[1]))})}
- if(data&&!data.error)thumbs.set(key,url);return url}
+ if(data&&!data.error){thumbs.set(key,url);if(thumbs.size>150)thumbs.delete(thumbs.keys().next().value)}return url}
 async function gallery(slot){const dlg=$('#gal'),grid=$('#galgrid'),find_=$('#galq'),token=V3.gallery={};$('#galtitle').textContent=slot.label;find_.value='';
  const choose=o=>{picked[slot.full]=o;dlg.close();render()};
  const cards=['',...slot.opts].map(o=>{const pic=el('div',{class:'pic'},o?'…':'∅'),name=o?partName(o):'(empty)';return{o,name,pic,card:el('button',{class:'tile'+(o===slot.now?' on':''),onclick:()=>choose(o)},pic,el('span',{},name),o===slot.was?el('em',{},'Original'):null)}});
@@ -97,13 +98,13 @@ let M=null;
 function statsBar(){const box=$('#stats');if(!box)return;const s=(l,v)=>el('div',{class:'stat'},el('small',{},l),el('b',{},v));
  box.replaceChildren(s('Power',M.hp?Math.round(M.hp)+' hp':'–'),s('Torque',M.nm?Math.round(M.nm)+' Nm':'–'),s('Weight',M.mass?Math.round(M.mass*2.2046)+' lb':'–'),s('Front / rear',M.front!=null?Math.round(M.front*100)+' / '+Math.round(100-M.front*100):'–'),s('0–60',M.t60!=null?M.t60.toFixed(1)+' s':'–'),s('Top speed',M.top?Math.round(M.top)+' mph':'–'),s('Drive',M.drive||'–'))}
 const CSSW=c=>{const r=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}const g=c.getContext('2d');g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);return[g,w,h]};
-function graph(canvas,lines,xmax,xl){const[g,w,h]=CSSW(canvas);if(!w)return;const ymax=Math.max(1,...lines.flatMap(l=>l.p.map(p=>p[1])))*1.08,X=x=>38+x/xmax*(w-48),Y=y=>h-18-y/ymax*(h-34);
+function graph(canvas,lines,xmax,xl){if(!xmax)return;const[g,w,h]=CSSW(canvas);if(!w)return;const ymax=Math.max(1,...lines.flatMap(l=>l.p.map(p=>p[1])))*1.08,X=x=>38+x/xmax*(w-48),Y=y=>h-18-y/ymax*(h-34);
  g.font='10px "JetBrains Mono",monospace';g.lineWidth=1;g.strokeStyle='#ffffff12';g.fillStyle='#8b93a3';
  for(let i=0;i<=4;i++){g.beginPath();g.moveTo(38,Y(ymax*i/4));g.lineTo(w-10,Y(ymax*i/4));g.stroke();g.fillText(Math.round(ymax*i/4),4,Y(ymax*i/4)+3);g.fillText(Math.round(xmax*i/4),X(xmax*i/4)-(i===4?24:8),h-5)}
  lines.forEach((l,i)=>{g.strokeStyle=l.c;g.lineWidth=2.2;g.beginPath();l.p.forEach((p,k)=>k?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1])));g.stroke();if(l.n){g.fillStyle=l.c;g.fillText(l.n,46+i*96,11)}});
  g.fillStyle='#8b93a3';g.fillText(xl,w-40,11)}
-function dyno(){const c=$('#dyno');if(!M?.curve){CSSW(c);return}const hp=x=>x.map(p=>[p[0],p[1]*p[0]/7127]);
- graph(c,[{n:'TORQUE Nm',c:'#ff7a1a',p:M.curve},{n:'POWER hp',c:'#ff2d55',p:hp(M.curve)},{n:'hp no boost',c:'#5a6272',p:hp(M.base)}],M.curve.at(-1)?.[0]||M.red,'rpm')}
+function dyno(){const c=$('#dyno');if(!M?.curve){CSSW(c);return}const hp=x=>x.map(p=>[p[0],p[1]*p[0]/7127]),live_=T.mode==='pull'&&T.trace,torque=live_?T.trace:M.curve;
+ graph(c,[{n:'TORQUE Nm',c:'#ff7a1a',p:torque},{n:'POWER hp',c:'#ff2d55',p:hp(torque)},...(live_?[]:[{n:'hp no boost',c:'#5a6272',p:hp(M.base)}])],M.curve.at(-1)?.[0]||M.red,'rpm')}
 function dataTab(body){const fitted=Object.entries(M?.aero||model().aero).filter(([,x])=>x).map(([,x])=>partName(x.k));
  const m=model();
  body.append(el('div',{class:'card'},el('h3',{},'Handling balance (estimate)'),el('div',{class:'gauge'},el('i',{style:`left:${clampTo(.5+m.balance/2,0,1)*100}%`})),el('div',{class:'ends'},el('small',{},'Oversteer'),el('small',{},'Understeer')),el('small',{},(m.springs?'From weight, spring and sway bar rates, and tire widths.':'From weight and tire widths only; this setup has no front and rear spring sliders.')+' Downforce is not modelled.'),el('p',{},el('small',{},'Tire grip '+m.grip.toFixed(2)+' · tires '+Math.round(m.tire.F.w*1000)+' / '+Math.round(m.tire.R.w*1000)+' mm')),el('p',{},el('small',{},'Aero parts: '+(fitted.join(', ')||'none found')))));
@@ -131,25 +132,31 @@ function stanceText(s){const f=(e,k,l,u,d)=>s[e].has[k]?l+' '+(s[e][k==='height'
 let pending=false;
 function live(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;refresh()})}
 function refresh(){if(!car)return;M=model();statsBar();dyno();const s=stance();show?.setStance(s);$('#stance').textContent=stanceText(s);
- setup();show?.setPaint(paintHex(),paints()[0]);mark()}
+ setup();show?.setPaint(paintHex(),paints()[0]);show?.setDrive(M.drive);mark();assistantFill();testPaint()}
 
 // ---- showroom ---------------------------------------------------------------
 let show=null;
 try{show=new Showroom($('#stage'))}catch(e){$('#msg3d').textContent='3D is not available on this graphics driver: '+e.message}
-const fetch3d=(model_,mods,tree,v={})=>api()?.car3d?api().car3d(model_,mods,tree,v):window.test3d?window.test3d(model_,mods,tree,v):null;
+// meshes arrive in pieces so that one huge message never has to sit in memory twice
+async function fetch3d(model_,mods,tree,v={}){if(!api()?.car3d)return window.test3d?window.test3d(model_,mods,tree,v):null;
+ const r=await api().car3d(model_,mods,tree,v);if(!r||r.error)return r;const meshes={};let left=r.names;
+ while(left.length){const got=await api().meshes3d(r.ticket,left);Object.assign(meshes,got);const next=left.filter(n=>!(n in got));if(next.length===left.length)break;left=next}
+ return{...r,meshes,instances:r.instances.filter(i=>meshes[i[1]])}}
 function kinds(){const map=new Map();for(const[path,name]of Object.entries(chosen)){const slot=path.split('/').slice(-2)[0];
   if(!/steer|spare|pedal/i.test(slot+name)&&/(tire|tyre|wheel|hub|brake|rim|caliper)/i.test(slot))map.set(name,'wheel')}return name=>map.get(name)}
 function mark(){if(!show)return;const set=new Set(slots.filter(s=>s.now&&s.now!==s.was).map(s=>s.now));if(V3.hot)set.add(V3.hot);show.setHot(V3.glow===false?new Set(V3.hot?[V3.hot]:[]):set)}
 let wait3d;
 function show3d(){const tree=[['/',car.main],...Object.entries(chosen)],values=Object.fromEntries(Object.keys(allVars).map(n=>[n,baseVal(n)]).filter(x=>x[1]!=null)),sig=car.model+JSON.stringify(tree)+base.name,msg3d=$('#msg3d');
- if(sig===V3.sig)return;V3.sig=sig;clearTimeout(wait3d);
+ if(sig===V3.sig)return;V3.sig=sig;clearTimeout(wait3d);V3.limits=null;testReset();
+ if(show&&show.model&&show.model!==car.model)show.disposeCar();
  wait3d=setTimeout(async()=>{if(!api()&&!window.test3d){msg3d.textContent='The 3D showroom works in the desktop app';return}
   msg3d.textContent='Loading 3D model… the first time can take a few minutes';
   const poll=setInterval(async()=>{const t=await api()?.status3d?.();if(t&&V3.sig===sig)msg3d.textContent=t},800);
   let data;try{data=await fetch3d(car.model,car.info.mods,tree,values)}catch(e){data={error:String(e)}}clearInterval(poll);
   if(V3.sig!==sig||!data||!show)return;if(data.error){msg3d.textContent='3D: '+data.error;return}
-  show.setCar(car.model,data,kinds());show.setStance(stance());show.setPaint(paintHex(),paints()[0]);mark();
-  msg3d.textContent=!data.instances.length?'This mod has no 3D model the app can read':data.missing?data.missing+' listed pieces have no model in the mod files':''},300)}
+  V3.limits=data.limits||{};show.setCar(car.model,data,kinds());
+  msg3d.textContent=!data.instances.length?'This mod has no 3D model the app can read':data.missing?data.missing+' listed pieces have no model in the mod files':'';data=null;show.setStance(stance());show.setPaint(paintHex(),paints()[0]);refresh();
+  },300)}
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{show?.view(b.dataset.view);document.querySelectorAll('[data-view]').forEach(x=>x.classList.toggle('on',x===b))};
 $('#spin').onclick=()=>{if(show){show.spin=!show.spin;show.tween=null}};
 $('#glow').onclick=e=>{V3.glow=V3.glow===false;e.currentTarget.classList.toggle('on',V3.glow!==false);mark()};
@@ -169,6 +176,13 @@ function setup(){const on=Object.entries(chosen).map(([path,k])=>({path,k}));
  $('#tags').replaceChildren(...[audio.setup.turbo&&'Turbo '+Math.round(M.boost)+' psi',audio.setup.sc&&'Supercharged',audio.setup.pops&&'Race exhaust',M.nos&&nitrous&&'Nitrous'].filter(Boolean).map(t=>el('em',{},t)))}
 $('#engine').append(el('option',{value:''},'Auto'),...EngineAudio.kinds.map(k=>el('option',{value:k},k)));
 $('#engine').onchange=()=>{if(M)setup()};
+$('#tone').append(...EngineAudio.tones.map(([k,n])=>el('option',{value:k},n)));
+$('#tone').onchange=e=>{wake();audio.setTone(e.target.value);e.target.blur()};
+function setGarage(name){show?.setEnvironment(name);document.querySelectorAll('[data-env]').forEach(x=>x.classList.toggle('on',x.dataset.env===name));$('#studio').classList.toggle('bright',name==='studio');try{localStorage.setItem('garage',name)}catch{}}
+for(const b of document.querySelectorAll('[data-env]'))b.onclick=()=>setGarage(b.dataset.env);
+try{const g=localStorage.getItem('garage');if(g)setGarage(g)}catch{}
+$('#pull').onclick=()=>testStart('pull');$('#endure').onclick=()=>testStart('endure');
+if(show)show.lost=()=>{V3.sig='';if(car)render()};
 $('#mute').onclick=e=>{audio.muted=!audio.muted;e.currentTarget.textContent=audio.muted?'Sound off':'Sound on';e.currentTarget.classList.toggle('on',!audio.muted)};
 const wake=()=>audio.start();
 $('#two').onclick=e=>{wake();rev.two=!rev.two;e.currentTarget.classList.toggle('on',rev.two)};
@@ -185,20 +199,26 @@ function engineStep(now){requestAnimationFrame(engineStep);const dt=Math.min(.05
  const electric=audio.kind==='Electric',red=M?.red||7000,idle=electric?0:850,eng=M?.curve;
  let gas=Math.max(rev.keyGas?1:0,rev.padGas),brake=Math.max(rev.keyBrake?1:0,rev.padBrake);
  if(rev.auto){rev.clock=(rev.clock+dt)%2.6;if(rev.clock<.55||(rev.clock>.8&&rev.clock<1.1))gas=1}
+ const held=M?.curve?testStep(dt):null,blown=T.mode==='blown';
+ if(held!=null){gas=blown?0:1;brake=0}
  rev.gas+=(gas-rev.gas)*Math.min(1,dt*18);rev.brake=brake;
  const power=eng?.length?clampTo(interp(eng,Math.max(rev.rpm,eng[0][0]))/(M.nm||1),.35,1):.8;
  rev.cut-=dt;const cut=rev.cut>0;
+ if(held!=null)rev.rpm=held;else{
  if(!cut)rev.rpm+=rev.gas*power*13000*dt;
  rev.rpm-=((1-rev.gas)*(1500+rev.rpm*.5)+(cut?9000:0)+brake*1500*(1-rev.gas))*dt;
- const limit=rev.two?Math.min(4500,red*.62):red;
- if(rev.rpm>=limit&&gas>.3){rev.rpm=limit;rev.cut=.045+Math.random()*.02;if((rev.two||audio.setup.pops)&&Math.random()<.8){audio.pop();show?.flame(.7+Math.random()*.5)}else if(!electric&&Math.random()<.25)show?.flame(.55)}
- rev.rpm=Math.max(idle,Math.min(rev.rpm,red+50));
+ const limit_=rev.two||audio.tone==='antilag'&&brake>0?Math.min(4500,red*.62):red;
+ if(held==null&&rev.rpm>=limit_&&gas>.3){rev.rpm=limit_;rev.cut=.045+Math.random()*.02;if((rev.two||audio.setup.pops)&&Math.random()<.8){audio.pop();show?.flame(.7+Math.random()*.5)}else if(!electric&&Math.random()<.25)show?.flame(.55)}
+ rev.rpm=Math.max(idle,Math.min(rev.rpm,red+50))}
  const spool=audio.setup.sc&&!audio.setup.turbo?rev.rpm/red:clampTo((rev.rpm-1700)/2300,0,1);
- rev.boost+=((M?.boost||0)*rev.gas*spool-rev.boost)*Math.min(1,dt*(gas?2.6:11));
+ const lag=audio.tone==='antilag';
+ rev.boost+=((blown?0:M?.boost||0)*(lag&&rev.rpm>3000?Math.max(rev.gas,.6):rev.gas)*spool-rev.boost)*Math.min(1,dt*(gas?2.6:11));
+ if(T.mode==='endure'&&audio.setup.pops&&Math.random()<dt*4){audio.pop();show?.flame(.8)}
  if(rev.prevGas>.6&&gas<.2){if(audio.setup.turbo&&(M?.boost||0)>2&&rev.rpm>2800)audio.blowOff(M.boost);if(rev.rpm>red*.65&&!electric){show?.flame(1.1);if(audio.setup.pops)audio.pop()}}
- if(audio.setup.pops&&gas<.05&&rev.rpm>3000&&Math.random()<dt*9){audio.pop();if(Math.random()<.55)show?.flame(.55)}
+ if((audio.setup.pops||lag)&&!blown&&gas<.05&&rev.rpm>3000&&Math.random()<dt*(lag?16:8)){audio.pop();if(Math.random()<.55)show?.flame(.55)}
  rev.prevGas=gas;
- show?.setBrake(brake);audio.update(rev.rpm,rev.gas,rev.boost,rev.cut>0);
+ show?.setBrake(brake);audio.update(rev.rpm,rev.gas,rev.boost,blown||rev.cut>0);
+ show?.roll(!blown&&(gas>0||rev.roll>.5)?(rev.roll=rev.rpm/red*14):(rev.roll=(rev.roll||0)*Math.max(0,1-dt*(1.2+brake*5))));
  $('#gas').style.setProperty('--v',rev.gas*100+'%');$('#brake').style.setProperty('--v',brake*100+'%');$('#gas').classList.toggle('down',gas>0);$('#brake').classList.toggle('down',brake>0);
  tach(red,electric)}
 function tach(red,electric){const[g,w,h]=CSSW($('#tach'));if(!w)return;
@@ -231,6 +251,7 @@ window.addEventListener('pywebviewready',()=>{const sync=$('#sync'),gear=$('#gea
    if(st.error){status.textContent='Sync failed: '+st.error;return}
    const r=st.result;sessionStorage.setItem('note',`Synced ${r.cars} cars from ${r.mods} mods (server joined ${r.joined}). ${r.missing} not downloaded, ${r.unreadable} files unreadable.`);location.reload()},700)};
  status.textContent=sessionStorage.getItem('note')||INDEX.cars.length+' cars · database from '+INDEX.built;
+ api().warm3d?.();
  api().check_update?.().then(u=>{const b=$('#update');if(!u.new)return;b.textContent='Update to version '+u.new;b.hidden=false;
   b.onclick=async()=>{if(!confirm('Install version '+u.new+'?\n\n'+(u.notes||'')))return;b.disabled=true;const r=await api().install_update();
    if(r.error){status.textContent='Update failed: '+r.error;b.disabled=false;return}b.textContent='Close and reopen the app to finish'}});

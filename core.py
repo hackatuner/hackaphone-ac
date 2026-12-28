@@ -121,10 +121,10 @@ def nodes_of(p):
             mass += w; moment += w * r[2]; pos[str(r[0])] = r[2]
     return mass, moment, pos
 
-def thumb(data):
+def thumb(data, size=(360, 203)):
     from PIL import Image
     try:
-        im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail((360, 203))
+        im = Image.open(io.BytesIO(data)).convert('RGB'); im.thumbnail(size)
         out = io.BytesIO(); im.save(out, 'JPEG', quality=68)
         return 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()
     except Exception:
@@ -190,7 +190,7 @@ def build(launcher, content, out, progress=lambda done, total, text: None):
                     if src:
                         for x in ('default.jpg', 'default.png'):
                             pic = low.get(f'vehicles/{v}/{x}'.lower())
-                            if pic: info[v]['img'] = thumb(z.read(pic)); break
+                            if pic: info[v]['img'] = thumb(z.read(pic), (256, 144)); break
             except Exception:
                 bad += 1
 
@@ -339,6 +339,26 @@ def evaluate(value, variables):
         return float(out) if out is not None and math.isfinite(out) else 0
     except Exception: return 0
 
+# numbers the dyno and the assistant read straight from the fitted parts
+LIMIT_KEYS = ('maxRPM', 'maxTorqueRating', 'maxOverTorqueDamage', 'maxPhysicalRPM', 'cylinderWallTemperatureDamageThreshold',
+              'engineBlockTemperatureDamageThreshold', 'headGasketDamageThreshold', 'pistonRingDamageThreshold',
+              'connectingRodDamageThreshold', 'damageThresholdTemperature', 'radiatorArea', 'radiatorEffectiveness',
+              'coolantVolume', 'oilVolume', 'oilRadiatorArea', 'radiatorFanMaxAirSpeed', 'lockTorque', 'lockTorqueCoef',
+              'engineBlockMaterial')
+
+def _limits(name, p):
+    out = {}
+    for section in p.values():
+        if isinstance(section, dict):
+            for key in LIMIT_KEYS:
+                if scalar(section.get(key)) or key == 'engineBlockMaterial' and isinstance(section.get(key), str):
+                    out[key] = section[key]
+    ends = re.findall(r'_([FR])(?=_|$)', name + '_' + str(p.get('slotType', '')))
+    for row in p.get('pressureWheels') or []:
+        if isinstance(row, dict) and scalar(row.get('brakeTorque')):
+            for e in ends[:1] or ['F', 'R']: out['brakeTorque' + e] = row['brakeTorque']
+    return out
+
 def _jbeam_index(path):
     """part name -> model folder, meshes it shows, and offsets it gives its child slots."""
     out = {}
@@ -365,7 +385,7 @@ def _jbeam_index(path):
                         if isinstance(row, list) and row:
                             for x in row[1:]:
                                 if isinstance(x, dict) and 'nodeOffset' in x: offsets[str(row[col])] = _xyz(x['nodeOffset'], [0, 0, 0])
-                out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets}
+                out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets, 'x': _limits(name, p)}
     return out
 
 def _dae_names(path):
@@ -607,43 +627,71 @@ class Models:
     def __init__(self, launcher, content, cache):
         self.content, self.cache = content, cache
         self.mods = server_mods(launcher)[0]
-        self.memory = {}  # indexes already read from the cache this run
+        self.memory = {}  # indexes for the car on screen only
+        self.model, self._catalog = None, None
 
     def _key(self, kind, path): return f'1|{kind}|{os.path.basename(path)}|{os.path.getsize(path)}'
     def _once(self, kind, path, make):
         key = self._key(kind, path)
         if key not in self.memory: self.memory[key] = _cached(self.cache, key, lambda: make(path))
         return self.memory[key]
-    def _parts(self, path): return self._once('jbeam2', path, _jbeam_index)
+    def _parts(self, path): return self._once('jbeam3', path, _jbeam_index)
     def _names(self, path): return self._once('models', path, _dae_names)
 
     def _zips(self, model, car_mods):
         base = [os.path.join(self.content, f) for f in (model + '.zip',)]
         common = [os.path.join(self.content, 'common.zip')]
         own = [p for n, p in self.mods if n in car_mods]
-        rest = [p for n, p in self.mods if n not in car_mods]
-        return [p for p in own + base + common if os.path.isfile(p)], rest
+        return [p for p in own + base + common if os.path.isfile(p)]
+
+    def catalog(self, progress=lambda text: None):
+        """Which zip holds each part and mesh. Built once per mod list, so a car click never searches every mod."""
+        if self._catalog: return self._catalog
+        zips = [p for p in [os.path.join(self.content, 'common.zip')] + [p for n, p in self.mods] if os.path.isfile(p)]
+        key = 'catalog1|' + '|'.join(f'{os.path.basename(p)}:{os.path.getsize(p)}' for p in zips)
+        def make():
+            parts, meshes = {}, {}
+            for i, path in enumerate(zips):
+                progress(f'Indexing mods once: {i + 1} of {len(zips)}, {os.path.basename(path)}')
+                try:
+                    for k in _cached(self.cache, self._key('jbeam3', path), lambda: _jbeam_index(path)): parts.setdefault(k, []).append(i)
+                except Exception: pass
+                try:
+                    for k in _cached(self.cache, self._key('models', path), lambda: _dae_names(path)): meshes.setdefault(k, []).append(i)
+                except Exception: pass
+            return {'parts': parts, 'meshes': meshes}
+        self._catalog = _cached(self.cache, key, make)
+        self._catalog['zips'] = zips  # full paths are this computer's, so they aren't cached
+        return self._catalog
 
     def load(self, model, car_mods, tree, progress=lambda text: None, variables=None):
         """tree: [[slot path, part name], ...] with parents before children."""
-        first, rest = self._zips(model, set(car_mods))
+        if model != self.model:  # keep only one car's indexes in memory
+            self.memory, self.model = {}, model
+        first = self._zips(model, set(car_mods))
+        book = self.catalog(progress)
         folder = model.lower()
-        merged = self.memory.setdefault('merged|' + '|'.join(sorted(car_mods)) + '|' + folder, {})
-        def lookup(group, sources, name):
-            if group not in merged:
-                table = merged[group] = {}
-                for path in sources:
-                    progress('Reading parts in ' + os.path.basename(path))
-                    try:
-                        for k, v in self._parts(path).items(): table.setdefault(k, v)
-                    except Exception: pass
-            return merged[group].get(folder + '/' + name) or merged[group].get('common/' + name)
-        offsets, chosen, instances = {'/': [0, 0, 0]}, {}, []
+        def table(path):
+            try: return self._parts(path)
+            except Exception: return {}
+        def lookup(name):
+            keys = (folder + '/' + name, 'common/' + name)
+            for key in keys:
+                for path in first:
+                    found = table(path).get(key)
+                    if found: return found
+            for key in keys:  # a part from another mod: open just that one
+                for i in book['parts'].get(key, [])[:1]:
+                    found = table(book['zips'][i]).get(key)
+                    if found: return found
+        offsets, instances, limits = {'/': [0, 0, 0]}, [], {}
         for path, name in tree:
-            info = lookup(0, first, name) or lookup(1, rest, name)
+            info = lookup(name)
             if not info: continue
-            chosen[path] = info
             def numbers(v): return [evaluate(x, variables or {}) for x in v]
+            for k, v in info.get('x', {}).items():
+                v = v if k == 'engineBlockMaterial' else evaluate(v, variables or {})
+                if v: limits[k] = v
             off = offsets.get(path, [0, 0, 0])
             for slot in [p for p, _ in tree if p.startswith(path) and p != path and p[len(path):].count('/') == 1]:
                 o = numbers(info['o'].get(slot[len(path):-1], [0, 0, 0]))
@@ -654,9 +702,14 @@ class Models:
                 instances.append([name, mesh, [x, pos[1] + off[1], pos[2] + off[2]], rot, scale])
         need = {i[1] for i in instances}
         meshes = {}
-        for path in first + rest:
+        def sources():
+            yield from first
+            # then only the other mods the catalog says hold something still missing
+            extra = {i for n in need - set(meshes) for i in book['meshes'].get(n, [])[:1]}
+            yield from (book['zips'][i] for i in sorted(extra) if book['zips'][i] not in first)
+        for path in sources():
             if not need - set(meshes): break
-            progress('Looking for models in ' + os.path.basename(path))
+            progress('Opening ' + os.path.basename(path))
             try: names = self._names(path)
             except Exception: continue
             by_file = collections.defaultdict(set)
@@ -678,4 +731,4 @@ class Models:
                         value = got.get(n, {})
                         meshes[n] = _cached(self.cache, self._key('mesh|' + dae + '|' + n, path), lambda: value)
         return {'meshes': {n: m for n, m in meshes.items() if m}, 'instances': [i for i in instances if meshes.get(i[1])],
-                'missing': len({i[1] for i in instances if not meshes.get(i[1])})}
+                'missing': len({i[1] for i in instances if not meshes.get(i[1])}), 'limits': limits}

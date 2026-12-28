@@ -7,7 +7,7 @@ for family, pkg, weights in (('Orbitron', 'orbitron', (700, 900)), ('Rajdhani', 
     for w in weights:
         data = base64.b64encode(open(f'node_modules/@fontsource/{pkg}/files/{pkg}-latin-{w}-normal.woff2', 'rb').read()).decode()
         fonts += f"@font-face{{font-family:'{family}';font-weight:{w};font-display:swap;src:url(data:font/woff2;base64,{data}) format('woff2')}}\n"
-app = '\n'.join(read('src/' + n) for n in ('logic.js', 'audio.js', 'ui.js'))
+app = '\n'.join(read('src/' + n) for n in ('logic.js', 'audio.js', 'ui.js', 'studio.js'))
 page = read('src/page.html')
 for mark, text in (('/*FONTS*/', fonts), ('/*STYLE*/', read('src/style.css')), ('/*SHOWROOM*/', read('build/showroom.js')), ('/*APP*/', app)):
     assert mark in page and '</script' not in text, mark

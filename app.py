@@ -6,7 +6,7 @@ RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 HOME = os.path.join(LOCAL, 'BeamMPServerTuner')
 SETTINGS = os.path.join(HOME, 'settings.json')
-VERSION, UPDATE_DIR = 3, None
+VERSION, UPDATE_DIR = 4, None
 
 def version_key(p): return [int(x) for x in re.findall(r'\d+', os.path.basename(p))]
 
@@ -75,6 +75,7 @@ class Api:
         self._lock = threading.Lock()
         self._lock3d = threading.Lock()
         self._models, self._models_key, self._text3d = None, None, ''
+        self._pending, self._ticket = {}, 0
         try: self._saved = json.load(open(SETTINGS))
         except (OSError, ValueError): self._saved = {}
 
@@ -147,6 +148,11 @@ class Api:
             os.rename(new, live)
             shutil.rmtree(old, ignore_errors=True)
             open(os.path.join(HOME, 'synced'), 'w').close()
+            try:
+                with self._lock3d:
+                    self._models_key = None
+                    self._open_models().catalog(lambda text: step(1, 1, text))
+            except Exception as e: self._failed(e)
             self._status = {'running': False, 'result': result}
         except Exception as e:
             shutil.rmtree(new, ignore_errors=True)
@@ -156,23 +162,56 @@ class Api:
 
     def status(self): return self._status
 
+    def _open_models(self):
+        s = self.get_settings()
+        key = (s['launcher'], s['content'])
+        if self._models_key != key:
+            self._models = core.Models(*key, os.path.join(HOME, 'cache3d'))
+            self._models_key = key
+        return self._models
+
+    def _step(self, text): self._text3d = text
+
+    def _failed(self, e):
+        os.makedirs(HOME, exist_ok=True)
+        open(os.path.join(HOME, 'error.log'), 'w').write(traceback.format_exc())
+        return {'error': str(e)}
+
+    def warm3d(self):
+        """Index the mods in the background so the first car opens quickly."""
+        def work():
+            with self._lock3d:
+                try: self._open_models().catalog(self._step)
+                except Exception as e: self._failed(e)
+                finally: self._text3d = ''
+        threading.Thread(target=work, daemon=True).start()
+
     def car3d(self, model, mods, tree, variables=None):
         with self._lock3d:
             try:
-                s = self.get_settings()
-                key = (s['launcher'], s['content'])
-                if self._models_key != key:
-                    self._models = core.Models(*key, os.path.join(HOME, 'cache3d'))
-                    self._models_key = key
-                def step(text): self._text3d = text
-                return self._models.load(str(model), [str(m) for m in mods], [[str(a), str(b)] for a, b in tree], step,
-                                         {str(k): float(v) for k, v in (variables or {}).items() if isinstance(v, (int, float))})
+                out = self._open_models().load(str(model), [str(m) for m in mods], [[str(a), str(b)] for a, b in tree], self._step,
+                                               {str(k): float(v) for k, v in (variables or {}).items() if isinstance(v, (int, float))})
+                # the meshes are collected in small pieces, so no single huge message reaches the page
+                self._ticket += 1
+                self._pending[self._ticket] = out.pop('meshes')
+                for old in [t for t in self._pending if t <= self._ticket - 3]: del self._pending[old]
+                return {**out, 'ticket': self._ticket, 'names': list(self._pending[self._ticket])}
             except Exception as e:
-                os.makedirs(HOME, exist_ok=True)
-                open(os.path.join(HOME, 'error.log'), 'w').write(traceback.format_exc())
-                return {'error': str(e)}
+                return self._failed(e)
             finally:
                 self._text3d = ''
+
+    def meshes3d(self, ticket, names):
+        store = self._pending.get(ticket, {})
+        out, size = {}, 0
+        for n in names:
+            m = store.pop(n, None)
+            if m is None: continue
+            out[n] = m
+            size += len(m['v']) + sum(len(g[1]) for g in m['g'])
+            if size > 4_000_000: break
+        if not store: self._pending.pop(ticket, None)
+        return out
 
     def status3d(self): return self._text3d
 
