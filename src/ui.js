@@ -151,7 +151,7 @@ function kinds(){const map=new Map();for(const[path,name]of Object.entries(chose
 function mark(){if(!show)return;const set=new Set(slots.filter(s=>s.now&&s.now!==s.was).map(s=>s.now));if(V3.hot)set.add(V3.hot);show.setHot(V3.glow===false?new Set(V3.hot?[V3.hot]:[]):set)}
 let wait3d,held={model:null,meshes:{}};
 function show3d(){const tree=[['/',car.main],...Object.entries(chosen)],values=Object.fromEntries(Object.keys(allVars).map(n=>[n,baseVal(n)]).filter(x=>x[1]!=null)),sig=car.model+JSON.stringify(tree)+base.name,msg3d=$('#msg3d');
- if(sig===V3.sig)return;V3.sig=sig;photoCard(null);clearTimeout(wait3d);V3.limits=null;testReset();
+ if(sig===V3.sig)return;V3.sig=sig;photoCard(null);Drag.exit();clearTimeout(wait3d);V3.limits=null;testReset();
  if(show&&show.model&&show.model!==car.model)show.disposeCar();
  wait3d=setTimeout(async()=>{if(!api()&&!window.test3d){msg3d.textContent='The 3D showroom works in the desktop app';return}
   if(held.model!==car.model)held={model:car.model,meshes:{}};
@@ -205,6 +205,7 @@ addEventListener('keyup',e=>{const k=e.key.toLowerCase();if(k==='w'||k==='arrowu
 addEventListener('blur',()=>{rev.keyGas=rev.keyBrake=false;rev.padGas=rev.padBrake=0});
 
 function engineStep(now){requestAnimationFrame(engineStep);const dt=Math.min(.05,(now-rev.last)/1000||.016);rev.last=now;
+ if(Drag.active){Drag.step(dt);return}
  const electric=audio.kind==='Electric',red=M?.red||7000,idle=electric?0:850,eng=M?.curve;
  let gas=Math.max(rev.keyGas?1:0,rev.padGas),brake=Math.max(rev.keyBrake?1:0,rev.padBrake);
  if(rev.auto){rev.clock=(rev.clock+dt)%2.6;if(rev.clock<.55||(rev.clock>.8&&rev.clock<1.1))gas=1}

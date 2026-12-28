@@ -1,9 +1,9 @@
 {
- "version": 5,
- "notes": "Every car shows with its body; emblems and grilles; server profiles; players online; fullscreen; instant part swaps; crash log",
+ "version": 6,
+ "notes": "1/4-mile drag strip with launch physics, ghost race codes, live 1v1 and time slips",
  "files": {
-  "app.py": "d0c0954dbf555ef653e7199be1f0c91b1b0ff8df704692d2566c1829bd893629",
+  "app.py": "745fddd5b4230aba4229936ad3b04d061e3c17954123e22084bc627a188cc5d0",
   "core.py": "f8fd737b0282476040067eda8e33061d6212908ff016db22b7698f2a73509b86",
-  "index.html": "6572b886354059a6ce2f4125832c618fbfe5ad29e205524f773dd5459375da11"
+  "index.html": "ded336b2e298ce986194549e72184ea207c84448a692c83b761ac96f70730e27"
  }
 }

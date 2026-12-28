@@ -1,12 +1,12 @@
 """Hacka Beam Tune desktop window."""
-import base64, glob, hashlib, json, os, re, shutil, string, sys, threading, time, traceback, urllib.request
+import base64, glob, hashlib, json, os, re, shutil, socket, socketserver, string, sys, threading, time, traceback, urllib.request
 import core, updater
 
 RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 HOME = os.path.join(LOCAL, 'BeamMPServerTuner')
 SETTINGS = os.path.join(HOME, 'settings.json')
-VERSION, UPDATE_DIR = 5, None
+VERSION, UPDATE_DIR = 6, None
 
 CRASHES = os.path.join(LOCAL, 'HacksBeamTune', 'crash_logs')
 
@@ -227,6 +227,83 @@ class Servers:
         write_whole(os.path.join(HOME, 'server_profiles.json'), json.dumps(profiles, indent=1).encode('utf-8'))
         return {'id': p['id']}
 
+# ---- live 1v1: a tiny relay the hosting player's app runs ----
+class Relay(socketserver.ThreadingTCPServer):
+    """Passes short messages between the two players of a room. Nothing is stored."""
+    daemon_threads, allow_reuse_address = True, False
+    def __init__(self, port):
+        self.rooms, self.lock, self.count = {}, threading.Lock(), 0
+        super().__init__(('0.0.0.0', port), Player)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+class Player(socketserver.BaseRequestHandler):
+    def send(self, text):
+        data = text.encode()
+        head = bytes([129, len(data)]) if len(data) < 126 else bytes([129, 126]) + len(data).to_bytes(2, 'big')
+        try:
+            with self.writing: self.request.sendall(head + data)
+        except OSError: pass
+
+    def take(self, n):
+        out = b''
+        while len(out) < n:
+            piece = self.request.recv(n - len(out))
+            if not piece: raise ConnectionError
+            out += piece
+        return out
+
+    def message(self):
+        while True:
+            first, second = self.take(2)
+            op, size = first & 15, second & 127
+            if size == 126: size = int.from_bytes(self.take(2), 'big')
+            elif size == 127: raise ConnectionError
+            if size > 8000 or not second & 128: raise ConnectionError
+            mask = self.take(4)
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.take(size)))
+            if op == 8: raise ConnectionError
+            if op == 1 and first & 128: return data.decode('utf-8', 'replace')
+
+    def handle(self):
+        server, self.writing, room = self.server, threading.Lock(), None
+        with server.lock:
+            if server.count >= 8: return
+            server.count += 1
+        try:
+            self.request.settimeout(600)
+            head = b''
+            while b'\r\n\r\n' not in head:
+                piece = self.request.recv(1024)
+                if not piece or len(head) > 8000: return
+                head += piece
+            key = re.search(rb'(?i)sec-websocket-key:\s*(\S+)', head)
+            if not key: return
+            accept = base64.b64encode(hashlib.sha1(key[1] + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+            self.request.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+            code = str(json.loads(self.message()).get('join', ''))[:4].upper()
+            if len(code) != 4: return
+            with server.lock:
+                players = server.rooms.setdefault(code, [])
+                full = len(players) >= 2
+                if not full: players.append(self); room = code
+            if full: return self.send('{"t":"full"}')
+            self.send(json.dumps({'t': 'role', 'role': players.index(self)}))
+            if len(players) == 2:
+                for i, p in enumerate(list(players)):
+                    p.send(json.dumps({'t': 'role', 'role': i}))
+                    p.send('{"t":"peer","on":true}')
+            while True:
+                text = self.message()
+                for p in list(server.rooms.get(room, [])):
+                    if p is not self: p.send(text)
+        except (OSError, ValueError, ConnectionError, AttributeError): pass
+        finally:
+            with server.lock:
+                server.count -= 1
+                others = server.rooms.get(room, [])
+                if self in others: others.remove(self)
+            for p in list(others): p.send('{"t":"peer","on":false}')
+
 class Api:
     def __init__(self):
         self._window = None
@@ -237,7 +314,7 @@ class Api:
         self._pending, self._ticket = {}, 0
         try: self._saved = json.load(open(SETTINGS))
         except (OSError, ValueError): self._saved = {}
-        self._servers, self._full = Servers(self), False
+        self._servers, self._full, self._relay = Servers(self), False, None
 
     def get_settings(self):
         found = detect()
@@ -275,6 +352,20 @@ class Api:
         p = next((p for p in self._servers.profiles() if p['id'] == ident), None)
         if not p or not p.get('mods'): raise RuntimeError('No mod list is known for this server yet. Join it once, or make a custom list.')
         return p['mods']
+
+    # ---- drag strip ----
+    def drag_bests(self): return read_json(os.path.join(HOME, 'drag_bests.json'), [])
+    def drag_save(self, runs):
+        os.makedirs(HOME, exist_ok=True)
+        write_whole(os.path.join(HOME, 'drag_bests.json'), json.dumps(list(runs)[:10]).encode('utf-8'))
+    def host_room(self, port=8765):
+        """Only starts when the player presses Host; it stops when the app closes."""
+        try:
+            if not self._relay: self._relay = Relay(port)
+        except OSError as e: return {'error': f'Port {port} is busy: {e}'}
+        try: found = socket.gethostbyname_ex(socket.gethostname())[2]
+        except OSError: found = []
+        return {'port': self._relay.server_address[1], 'addresses': [a for a in found if not a.startswith('127.')] or ['your IP address']}
 
     def launch_beammp(self):
         exe = os.path.join(self.get_settings()['launcher'] or '', 'BeamMP-Launcher.exe')
@@ -498,6 +589,27 @@ def check_cars(api, count=10):
         except Exception as e: out[info['model']] = str(e)
     return out
 
+def check_relay(api):
+    """Two local players join one room and pass a message."""
+    def player():
+        s = socket.create_connection(('127.0.0.1', api._relay.server_address[1]), 5)
+        s.sendall(b'GET / HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+        got = s.recv(4096)
+        def send(text):
+            data, mask = text.encode(), b'abcd'
+            s.sendall(bytes([129, 128 | len(data)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        send('{"join":"TEST"}')
+        return s, send, got
+    try:
+        if api.host_room(0 if api._relay else 8765).get('error'): api._relay = Relay(0)
+        a, send_a, hello = player()
+        b, send_b, _ = player()
+        time.sleep(.3); send_a('{"t":"pos","d":1}'); time.sleep(.3)
+        seen = b.recv(4096)
+        a.close(); b.close()
+        return b'101' in hello and b'"pos"' in seen
+    except Exception as e: return str(e)
+
 def selftest(out):
     """Used when building: check the bundle without opening a window."""
     api = Api()
@@ -515,6 +627,7 @@ def selftest(out):
     except Exception as e: report['cdae'] = str(e)
     report['formula'] = core.evaluate('$=case($a == nil, $b+0.26, $a)', {'$b': 0.01})
     report['version'] = VERSION
+    report['relay'] = check_relay(api)
     if report['settings']['launcher'] and report['settings']['content']:
         report['cars'] = check_cars(api)
     if '--update' in sys.argv:

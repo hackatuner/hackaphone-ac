@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
+import { DragStrip } from './dragstrip.js';
+
 const VIEWS = { hero: [38, 12], front: [0, 4], rear: [158, 11], side: [90, 2] };
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -458,6 +460,7 @@ export class Showroom {
   }
 
   disposeCar() {
+    this.dragExit();
     this.disposeFlames(); this.car.clear(); this.flash.clear();
     for (const g of this.geometries.values()) g.dispose();
     this.geometries.clear(); this.meshes = [];
@@ -481,7 +484,7 @@ export class Showroom {
   }
 
   layRollers() {
-    const list = this.environmentName === 'dyno' && this.stageSet ? this.wheels.filter((w) => this.driven.includes(w.key[0])) : [];
+    const list = !this.drag && this.environmentName === 'dyno' && this.stageSet ? this.wheels.filter((w) => this.driven.includes(w.key[0])) : [];
     list.forEach((w, i) => {
       const side = w.home.x < 0 ? -1 : 1, offset = (this.stance[w.key[0]] || {}).offset || 0;
       let bed = this.rollers[i];
@@ -581,6 +584,7 @@ export class Showroom {
   flame(strength) { this.fire = Math.max(this.fire, strength); }
 
   frame(dt, t) {
+    if (this.drag) this.tween = null;
     if (this.tween) {
       const now = new THREE.Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target)), to = this.tween.to, k = 1 - Math.exp(-dt * 6);
       let turn = to.theta - now.theta; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -590,7 +594,7 @@ export class Showroom {
       if (Math.abs(turn) + Math.abs(to.phi - now.phi) + Math.abs(to.radius - now.radius) < .004) this.tween = null;
     }
     this.controls.autoRotate = this.spin; this.controls.autoRotateSpeed = .9;
-    this.controls.update(dt);
+    if (!this.drag) this.controls.update(dt);
     LIB.tail.emissiveIntensity = .55 + this.brake * 5;
     LIB.caliper.emissiveIntensity = this.brake * 2.2;
     this.fire = Math.max(0, this.fire - dt * 6);
@@ -612,8 +616,12 @@ export class Showroom {
       g.scale.set(.8 + Math.random() * .4, Math.min(1.3, this.fire) * flick, .8 + Math.random() * .4);
       g.children.forEach((c, i) => { if (c.material) c.material.opacity = Math.min(.85, this.fire * (i ? .9 : .65)); else c.intensity = this.fire * flick * 1.4; });
     }
+    this.drag?.update(dt);
     this.renderer.render(this.scene, this.camera);
   }
+
+  dragEnter() { if (!this.drag && this.meshes?.length) this.drag = new DragStrip(this); return !!this.drag; }
+  dragExit() { if (!this.drag) return; this.drag.dispose(); this.drag = null; }
 
   // a still picture of one part, for the part browser
   picture(model, data) {
