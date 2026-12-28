@@ -1,9 +1,12 @@
 """Start the newest installed app code, falling back to the copy inside the exe."""
 import importlib.util, sys
 import hashlib, urllib.request, ssl  # make sure updates can use these
+import array, ast, ctypes, math, struct, zlib
+import xml.etree.ElementTree
+import zstandard  # unpacks BeamNG's compiled .cdae models
 import updater
 
-BUILT = 1
+BUILT = 3
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)

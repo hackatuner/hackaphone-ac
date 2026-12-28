@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hacka Beam Tune</title>
+<style>/*FONTS*/
+/*STYLE*/</style></head><body>
+<header><b class="brand">HACKA<span>BEAM</span>TUNE</b><i>GARAGE STUDIO</i><span id="status" class="dim"></span><button id="update" class="go" hidden></button><button id="sync" hidden>Rescan / Sync Server Mods</button><button id="gear" hidden>Settings</button></header>
+<dialog id="dlg"><h3>Folders</h3><div id="paths"></div><div class="bar"><button id="savepaths" class="go">Save</button><button onclick="dlg.close()">Cancel</button></div></dialog>
+<dialog id="gal"><div class="bar"><h3 id="galtitle"></h3><input id="galq" placeholder="Search these parts…"><button onclick="gal.close()">Close</button></div><div id="galgrid"></div></dialog>
+<aside><input id="q" class="search" placeholder="Search cars or mods"><div id="count" class="dim"></div><div id="list"></div></aside>
+<main><div class="empty"><h2>Pick a car</h2><p class="dim">Then fit parts, set the stance, rev it and export.</p></div></main>
+<section id="view">
+ <div id="studio">
+  <div id="stage"></div>
+  <div class="hud views"><button data-view="hero" class="on">3/4 Hero</button><button data-view="front">Front Fitment</button><button data-view="rear">Rear Exhaust / Aero</button><button data-view="side">Side Stance</button></div>
+  <div class="hud tools"><button id="spin" title="Turn the car slowly">Spin</button><button id="glow" class="on" title="Highlight the parts you changed">Highlight</button><button id="full">Full view</button></div>
+  <div class="hud foot"><span id="stance"></span><span id="msg3d"></span></div>
+ </div>
+ <div id="rig">
+  <div class="pedals"><div id="brake" class="pedal"><i></i><b>BRAKE</b><small>S / ↓</small></div><div id="gas" class="pedal"><i></i><b>THROTTLE</b><small>W / ↑</small></div></div>
+  <canvas id="tach"></canvas>
+  <div class="switches"><button id="two">2-Step</button><button id="auto">Auto-Rev</button><button id="mute" class="on">Sound on</button><select id="engine" title="Engine note"></select><div id="tags"></div></div>
+ </div>
+ <div id="dynobox"><h3>Dyno (estimate)</h3><canvas id="dyno"></canvas></div>
+</section>
+<script src="data/index.js"></script><script src="data/common.js"></script>
+<script>/*SHOWROOM*/</script>
+<script>/*APP*/</script>
+</body></html>

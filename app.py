@@ -6,7 +6,7 @@ RES = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 HOME = os.path.join(LOCAL, 'BeamMPServerTuner')
 SETTINGS = os.path.join(HOME, 'settings.json')
-VERSION, UPDATE_DIR = 1, None
+VERSION, UPDATE_DIR = 3, None
 
 def version_key(p): return [int(x) for x in re.findall(r'\d+', os.path.basename(p))]
 
@@ -214,6 +214,12 @@ def selftest(out):
     report['configs'] = list(api.my_configs('selftest_car'))
     import webview, clr_loader, PIL.JpegImagePlugin  # must be in the bundle
     report['webview'] = True
+    try:
+        import zstandard
+        packed = zstandard.ZstdCompressor().compress(b'model' * 9)
+        report['cdae'] = zstandard.ZstdDecompressor().decompress(packed) == b'model' * 9
+    except Exception as e: report['cdae'] = str(e)
+    report['formula'] = core.evaluate('$=case($a == nil, $b+0.26, $a)', {'$b': 0.01})
     report['version'] = VERSION
     if '--update' in sys.argv:
         updater.URL = os.environ['HBT_TEST_URL']
@@ -221,11 +227,20 @@ def selftest(out):
         report['install'] = api.install_update() if report['check']['new'] else None
     json.dump(report, open(out, 'w'), indent=1)
 
+def sharp():
+    """Ask Windows to draw the window at the screen's real resolution instead of stretching it."""
+    try:
+        import ctypes
+        try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError): ctypes.windll.user32.SetProcessDPIAware()
+    except Exception: pass
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == '--selftest': return selftest(sys.argv[2])
+    sharp()
     import webview
     api = Api()
-    api._window = webview.create_window('Hacka Beam Tune', prepare(), js_api=api, width=1500, height=920, min_size=(1100, 700), background_color='#101216')
+    api._window = webview.create_window('Hacka Beam Tune', prepare(), js_api=api, width=1600, height=900, min_size=(1100, 700), maximized=True, background_color='#0a0b0e')
     webview.start()
 
 if __name__ == '__main__':

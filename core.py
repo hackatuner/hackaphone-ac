@@ -266,7 +266,7 @@ if __name__ == '__main__':
 
 
 # ---------------------------------------------------------------- 3D models
-import array, hashlib, math, zlib
+import array, ast, hashlib, math, struct, zlib
 
 def _cached(cache, key, make):
     f = os.path.join(cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
@@ -283,14 +283,60 @@ def _xyz(d, default):
     if not isinstance(d, dict): return default
     return [d[k] if scalar(d.get(k)) else default[n] for n, k in enumerate('xyz')]
 
+_FUNCTIONS = {'abs': abs, 'min': min, 'max': max, 'floor': math.floor, 'ceil': math.ceil, 'round': round,
+              'sqrt': math.sqrt, 'sin': math.sin, 'cos': math.cos, 'square': lambda x: x * x,
+              'sign': lambda x: (x > 0) - (x < 0), 'clamp': lambda x, lo, hi: max(lo, min(hi, x))}
+
+def _expression(node, env):
+    zero = lambda v: 0 if v is None else v
+    if isinstance(node, ast.Constant): return node.value
+    if isinstance(node, ast.Name): return env.get(node.id)
+    if isinstance(node, ast.UnaryOp):
+        v = _expression(node.operand, env)
+        if isinstance(node.op, ast.Not): return not v
+        return -zero(v) if isinstance(node.op, ast.USub) else zero(v)
+    if isinstance(node, ast.BinOp):
+        a, b = zero(_expression(node.left, env)), zero(_expression(node.right, env))
+        if isinstance(node.op, ast.Add): return a + b
+        if isinstance(node.op, ast.Sub): return a - b
+        if isinstance(node.op, ast.Mult): return a * b
+        if isinstance(node.op, ast.Div): return a / b
+        if isinstance(node.op, ast.Mod): return a % b
+        if isinstance(node.op, ast.Pow) and abs(b) <= 8: return float(a) ** b
+    if isinstance(node, ast.BoolOp):
+        for part_ in node.values:
+            v = _expression(part_, env)
+            if bool(v) == isinstance(node.op, ast.Or): break
+        return v
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        a, b = _expression(node.left, env), _expression(node.comparators[0], env)
+        op = type(node.ops[0])
+        if op is ast.Eq: return a == b
+        if op is ast.NotEq: return a != b
+        a, b = zero(a), zero(b)
+        return {ast.Lt: a < b, ast.LtE: a <= b, ast.Gt: a > b, ast.GtE: a >= b}[op]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        args = [_expression(x, env) for x in node.args]
+        if node.func.id == 'case' and len(args) == 3: return args[1] if args[0] else args[2]
+        return _FUNCTIONS[node.func.id](*map(zero, args))
+    raise ValueError('unsupported formula')
+
 def evaluate(value, variables):
-    """A number, or a BeamNG formula such as "$=$trackoffset_F+0.315". Unsupported ones count as 0."""
+    """A number, or a BeamNG formula such as "$=case($trackwidth_F == nil, $trackoffset_F+0.26, $trackwidth_F)".
+    Anything unsupported counts as 0."""
     if num(value): return value
     text = str(value)
     text = text[2:] if text[:2] in ('$=', '$+') else text
-    text = re.sub(r'\$\w+', lambda m: '(%r)' % float(variables.get(m[0], 0)), text)
-    if len(text) > 200 or '**' in text or not re.fullmatch(r'[0-9eE.+\-*/() ]*', text): return 0
-    try: return float(eval(text, {'__builtins__': {}}))  # digits and arithmetic only, checked above
+    if len(text) > 300: return 0
+    env = {'nil': None, 'true': True, 'false': False}
+    def name(m):
+        key = 'v_' + m[1]
+        env[key] = variables.get('$' + m[1])
+        return key
+    text = re.sub(r'\$(\w+)', name, text).replace('~=', '!=').replace('^', '**')
+    try:
+        out = _expression(ast.parse(text.strip(), mode='eval').body, env)
+        return float(out) if out is not None and math.isfinite(out) else 0
     except Exception: return 0
 
 def _jbeam_index(path):
@@ -332,9 +378,153 @@ def _dae_names(path):
                 except Exception: continue
                 for m in re.finditer(rb'<node\b[^>]*?\sname="([^"]+)"', data):
                     out.setdefault(m[1].decode('utf-8', 'replace'), n)
+        # compiled models fill in whatever the .dae files don't have
+        for n in z.namelist():
+            if n.lower().endswith('.cdae'):
+                try:
+                    header, _ = _cdae_header(z.read(n))
+                    for name in (header or {}).get('objectNames', []): out.setdefault(name, n)
+                except Exception: continue
     return out
 
-def _mat_mul(a, b): return [sum(a[r * 4 + k] * b[k * 4 + c] for k in range(4)) for r in range(4) for c in range(4)]
+class _Pack:
+    """Just enough MessagePack to read BeamNG's .cdae files."""
+    def __init__(self, data, at=0): self.d, self.i = data, at
+    def take(self, n):
+        out = self.d[self.i:self.i + n]
+        if len(out) != n: raise ValueError('model file ends early')
+        self.i += n
+        return out
+    def uint(self, n): return int.from_bytes(self.take(n), 'big')
+    def next(self):
+        c = self.uint(1)
+        if c < 0x80: return c
+        if c >= 0xe0: return c - 256
+        if 0x80 <= c <= 0x8f: return self.map(c & 15)
+        if 0x90 <= c <= 0x9f: return [self.next() for _ in range(c & 15)]
+        if 0xa0 <= c <= 0xbf: return self.take(c & 31).decode('utf-8', 'replace')
+        if c == 0xc0: return None
+        if c in (0xc2, 0xc3): return c == 0xc3
+        if c in (0xc4, 0xc5, 0xc6): return self.take(self.uint(1 << (c - 0xc4)))
+        if c == 0xca: return struct.unpack('>f', self.take(4))[0]
+        if c == 0xcb: return struct.unpack('>d', self.take(8))[0]
+        if 0xcc <= c <= 0xcf: return self.uint(1 << (c - 0xcc))
+        if 0xd0 <= c <= 0xd3: return int.from_bytes(self.take(1 << (c - 0xd0)), 'big', signed=True)
+        if c in (0xd9, 0xda, 0xdb): return self.take(self.uint(1 << (c - 0xd9))).decode('utf-8', 'replace')
+        if c in (0xdc, 0xdd): return [self.next() for _ in range(self.uint(2 << (c - 0xdc)))]
+        if c in (0xde, 0xdf): return self.map(self.uint(2 << (c - 0xde)))
+        raise ValueError('unknown data in model file')
+    def map(self, n):
+        out = {}
+        for _ in range(n):
+            k = self.next()
+            out[k] = self.next()
+        return out
+    def vector(self):
+        count, size, data = self.next(), self.next(), self.next()
+        if len(data) != count * size: raise ValueError('bad block in model file')
+        return data
+
+def _cdae_header(data):
+    """(header dictionary, offset of the body), or (None, 0) for a version we don't read."""
+    if len(data) < 9 or struct.unpack_from('<H', data)[0] & 255 != 31: return None, 0
+    size = struct.unpack_from('<I', data, 4)[0]
+    return _Pack(data[8:8 + size]).next(), 8 + size
+
+def _ints(data, code='i'):
+    a = array.array(code)
+    a.frombytes(data)
+    return a
+
+def _read_cdae(data, wanted):
+    header, at = _cdae_header(data)
+    if not header: return {}
+    body = data[at:]
+    if header.get('compression'):
+        import zstandard
+        if header.get('bodysize', 0) > 600_000_000: return {}
+        body = zstandard.ZstdDecompressor().decompress(body, max_output_size=header['bodysize'])
+    r = _Pack(body)
+    for _ in range(6): r.next()  # sizes and bounds
+    nodes = _ints(r.vector())  # name, parent, first object, first child, next sibling
+    objects = _ints(r.vector())  # name, mesh count, first mesh, node, next sibling, first decal
+    for _ in range(4): r.vector()
+    rotations = _ints(r.vector(), 'h')
+    translations = _ints(r.vector(), 'f')
+    for _ in range(11): r.vector()  # animation tracks, object states, triggers, details
+    names = [r.next() for _ in range(r.next())]
+
+    def placement(n):
+        """4x4 matrix that moves a node's vertices into the car."""
+        m = IDENTITY
+        for _ in range(64):
+            if n < 0: break
+            x, y, z, w = (v / 32767 for v in rotations[n * 4:n * 4 + 4])
+            k = 2 / ((x*x + y*y + z*z + w*w) or 1)
+            t = translations[n * 3:n * 3 + 3]
+            # Torque quaternions turn the other way round from the usual textbook form
+            local = [1-k*(y*y+z*z), k*(x*y+z*w), k*(x*z-y*w), t[0],
+                     k*(x*y-z*w), 1-k*(x*x+z*z), k*(y*z+x*w), t[1],
+                     k*(x*z+y*w), k*(y*z-x*w), 1-k*(x*x+y*y), t[2], 0, 0, 0, 1]
+            m = _mat_mul(local, m)
+            n = nodes[n * 5 + 1]
+        return m
+
+    mesh_owner = {}
+    for o in range(len(objects) // 6):
+        name_index, count, first, node = objects[o * 6:o * 6 + 4]
+        name = names[name_index]
+        node_name = names[nodes[node * 5]] if node >= 0 else name
+        for label in (name, node_name):
+            if label in wanted and count: mesh_owner.setdefault(first, {})[label] = node
+
+    meshes, materials = [], {}
+    total = r.next()
+    try:
+        for index in range(total):
+            kind = r.next()
+            if kind == 4:
+                continue
+            if kind != 0: break  # skinned meshes are laid out differently; car parts don't use them
+            for _ in range(6): r.next()  # frames, parent, bounds, center, radius
+            verts = r.vector()
+            for _ in range(5): r.vector()
+            prims, idx = r.vector(), r.vector()
+            r.vector(); r.next(); r.next()
+            if index in mesh_owner: meshes.append((index, verts, _ints(prims, 'I'), _ints(idx, 'I')))
+        else:
+            if r.next() == 0:  # no animations, so the material list comes next
+                count = r.next()
+                while len(materials) < count:
+                    v = r.next()
+                    if isinstance(v, str): materials[len(materials)] = v
+    except (ValueError, IndexError): pass
+    found = {}
+    for index, verts, prims, idx in meshes:
+        floats = _ints(verts, 'f')
+        for label, node in mesh_owner[index].items():
+            m = placement(node)
+            out = array.array('h')
+            for i in range(0, len(floats), 3):
+                x, y, z = floats[i:i + 3]
+                out.extend(max(-32000, min(32000, round((m[k*4]*x + m[k*4+1]*y + m[k*4+2]*z + m[k*4+3]) * 1000))) for k in range(3))
+            groups = {}
+            for p in range(0, len(prims), 3):
+                start, count, flags = prims[p:p + 3]
+                tri = idx[start:start + count]
+                if flags & 0xC0000000 == 0x40000000:  # strip
+                    flat = array.array('I')
+                    for j in range(len(tri) - 2):
+                        a, b, c = tri[j:j + 3]
+                        if a != b and b != c and a != c: flat.extend((b, a, c) if j & 1 else (a, b, c))
+                    tri = flat
+                groups.setdefault(materials.get(flags & 0x0FFFFFFF, str(flags & 0x0FFFFFFF)), array.array('I')).extend(tri)
+            if len(out) and groups:
+                found[label] = {'v': _b64(out), 'g': [[k, _b64(v)] for k, v in groups.items()]}
+    return found
+
+def _mat_mul(a, b):
+    return [sum(a[r * 4 + k] * b[k * 4 + c] for k in range(4)) for r in range(4) for c in range(4)]
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
 def _local(node, ns):
@@ -355,10 +545,11 @@ def _local(node, ns):
 def _b64(a): return base64.b64encode(a.tobytes()).decode()
 
 def _read_meshes(path, dae, wanted):
-    """Vertices (millimetres) and triangles for the wanted nodes of one Collada file."""
+    """Vertices (millimetres) and triangles for the wanted nodes of one model file."""
     import xml.etree.ElementTree as ET
     with zipfile.ZipFile(path) as z:
         if z.getinfo(dae).file_size > 250_000_000: return {}
+        if dae.lower().endswith('.cdae'): return _read_cdae(z.read(dae), wanted)
         root = ET.fromstring(z.read(dae))
     ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
     unit_el = root.find(f'{ns}asset/{ns}unit')
@@ -424,7 +615,7 @@ class Models:
         if key not in self.memory: self.memory[key] = _cached(self.cache, key, lambda: make(path))
         return self.memory[key]
     def _parts(self, path): return self._once('jbeam2', path, _jbeam_index)
-    def _names(self, path): return self._once('dae', path, _dae_names)
+    def _names(self, path): return self._once('models', path, _dae_names)
 
     def _zips(self, model, car_mods):
         base = [os.path.join(self.content, f) for f in (model + '.zip',)]
@@ -481,6 +672,7 @@ class Models:
                     else: missing.append(n)
                 if missing:
                     try: got = _read_meshes(path, dae, set(missing))
+                    except ImportError: continue  # an older exe can't unpack .cdae; try again after it's replaced
                     except Exception: got = {}
                     for n in missing:
                         value = got.get(n, {})

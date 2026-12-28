@@ -1,9 +1,9 @@
 {
- "version": 2,
- "notes": "3D view of your car with real parts, part pictures, readable wheel names",
+ "version": 3,
+ "notes": "Garage studio: 3D showroom, engine sound, pedals, new part browser, wheel position fix",
  "files": {
-  "app.py": "aa25248dc1f95ba33dcb72e1117fe92ca19740ac67ee06b313082de036ca1fb2",
-  "core.py": "54f8ed28fe7d47199f20891a8e86bfad4c493963901928a1c34ad9c137d6e3bb",
-  "index.html": "1835473eee3b0ce5ef0f6b7dbd1e73f75c3ffebc261cb45bf4b17a72abbb3242"
+  "app.py": "9965ee32709355a8b7a9c0a31c0219f7526ba649c89ea6b0a3888c607e8f6c28",
+  "core.py": "f3a07ceb035851693f0d7ce615a2bcf27c6fd0a3a90a1404f53305c54b27df19",
+  "index.html": "82403e6ce26dd926e4ecfd42e33ef0deffd4d70937e005fc37dbff1683b673f6"
  }
 }
