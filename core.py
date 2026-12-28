@@ -263,3 +263,227 @@ def build(launcher, content, out, progress=lambda done, total, text: None):
 if __name__ == '__main__':
     import sys
     print(build(sys.argv[1], sys.argv[2], sys.argv[3]))
+
+
+# ---------------------------------------------------------------- 3D models
+import array, hashlib, math, zlib
+
+def _cached(cache, key, make):
+    f = os.path.join(cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
+    try:
+        with open(f, 'rb') as h: return json.loads(zlib.decompress(h.read()))
+    except (OSError, ValueError, zlib.error): pass
+    value = make()
+    os.makedirs(cache, exist_ok=True)
+    with open(f + '.tmp', 'wb') as h: h.write(zlib.compress(json.dumps(value, separators=(',', ':')).encode(), 1))
+    os.replace(f + '.tmp', f)
+    return value
+
+def _xyz(d, default):
+    if not isinstance(d, dict): return default
+    return [d[k] if scalar(d.get(k)) else default[n] for n, k in enumerate('xyz')]
+
+def evaluate(value, variables):
+    """A number, or a BeamNG formula such as "$=$trackoffset_F+0.315". Unsupported ones count as 0."""
+    if num(value): return value
+    text = str(value)
+    text = text[2:] if text[:2] in ('$=', '$+') else text
+    text = re.sub(r'\$\w+', lambda m: '(%r)' % float(variables.get(m[0], 0)), text)
+    if len(text) > 200 or '**' in text or not re.fullmatch(r'[0-9eE.+\-*/() ]*', text): return 0
+    try: return float(eval(text, {'__builtins__': {}}))  # digits and arithmetic only, checked above
+    except Exception: return 0
+
+def _jbeam_index(path):
+    """part name -> model folder, meshes it shows, and offsets it gives its child slots."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            r = re.match(r'vehicles/([^/]+)/.*\.jbeam$', n, re.I)
+            if not r or z.getinfo(n).file_size > 30_000_000: continue
+            try: data = jload(z.read(n).decode('utf-8-sig', 'replace'))
+            except Exception: continue
+            if not isinstance(data, dict): continue
+            for name, p in data.items():
+                if not isinstance(p, dict) or 'slotType' not in p: continue
+                flex, state = [], {}
+                for row in p.get('flexbodies') or []:
+                    if isinstance(row, dict): state.update(row)
+                    elif isinstance(row, list) and row and isinstance(row[0], str) and row[0] != 'mesh':
+                        o = dict(state)
+                        for x in row[1:]:
+                            if isinstance(x, dict): o.update(x)
+                        flex.append([row[0], _xyz(o.get('pos'), [0, 0, 0]), _xyz(o.get('rot'), [0, 0, 0]), _xyz(o.get('scale'), [1, 1, 1])])
+                offsets = {}
+                for key, col in (('slots', 0), ('slots2', 0)):
+                    for row in rows(p.get(key)):
+                        if isinstance(row, list) and row:
+                            for x in row[1:]:
+                                if isinstance(x, dict) and 'nodeOffset' in x: offsets[str(row[col])] = _xyz(x['nodeOffset'], [0, 0, 0])
+                out[r[1].lower() + '/' + name] = {'f': flex, 'o': offsets}
+    return out
+
+def _dae_names(path):
+    """mesh name -> the .dae file inside the zip that holds it."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            if n.lower().endswith('.dae'):
+                try: data = z.read(n)
+                except Exception: continue
+                for m in re.finditer(rb'<node\b[^>]*?\sname="([^"]+)"', data):
+                    out.setdefault(m[1].decode('utf-8', 'replace'), n)
+    return out
+
+def _mat_mul(a, b): return [sum(a[r * 4 + k] * b[k * 4 + c] for k in range(4)) for r in range(4) for c in range(4)]
+IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+def _local(node, ns):
+    m = IDENTITY
+    for c in node:
+        t = c.tag.replace(ns, '')
+        if t not in ('matrix', 'translate', 'rotate', 'scale'): continue
+        v = [float(x) for x in c.text.split()]
+        if t == 'matrix': s = v
+        elif t == 'translate': s = [1, 0, 0, v[0], 0, 1, 0, v[1], 0, 0, 1, v[2], 0, 0, 0, 1]
+        elif t == 'scale': s = [v[0], 0, 0, 0, 0, v[1], 0, 0, 0, 0, v[2], 0, 0, 0, 0, 1]
+        else:
+            x, y, z, a = v; co, si = math.cos(math.radians(a)), math.sin(math.radians(a)); k = 1 - co
+            s = [x*x*k+co, x*y*k-z*si, x*z*k+y*si, 0, y*x*k+z*si, y*y*k+co, y*z*k-x*si, 0, z*x*k-y*si, z*y*k+x*si, z*z*k+co, 0, 0, 0, 0, 1]
+        m = _mat_mul(m, s)
+    return m
+
+def _b64(a): return base64.b64encode(a.tobytes()).decode()
+
+def _read_meshes(path, dae, wanted):
+    """Vertices (millimetres) and triangles for the wanted nodes of one Collada file."""
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(path) as z:
+        if z.getinfo(dae).file_size > 250_000_000: return {}
+        root = ET.fromstring(z.read(dae))
+    ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
+    unit_el = root.find(f'{ns}asset/{ns}unit')
+    unit = float(unit_el.get('meter', 1)) if unit_el is not None else 1.0
+    y_up = root.findtext(f'{ns}asset/{ns}up_axis') == 'Y_UP'
+    geoms = {g.get('id'): g for g in root.iter(ns + 'geometry')}
+    found = {}
+    def walk(node, parent):
+        m = _mat_mul(parent, _local(node, ns))
+        name = node.get('name')
+        for inst in node.findall(ns + 'instance_geometry'):
+            if name in wanted and inst.get('url', '')[1:] in geoms: found.setdefault(name, []).append((geoms[inst.get('url')[1:]], m))
+        for c in node.findall(ns + 'node'): walk(c, m)
+    for scene in root.iter(ns + 'visual_scene'):
+        for n in scene.findall(ns + 'node'): walk(n, IDENTITY)
+    out = {}
+    for name, items in found.items():
+        verts, groups = array.array('h'), {}
+        for geom, m in items:
+            mesh = geom.find(ns + 'mesh')
+            if mesh is None: continue
+            sources = {s.get('id'): s for s in mesh.findall(ns + 'source')}
+            vert = mesh.find(ns + 'vertices')
+            pos_id = next(i.get('source')[1:] for i in vert.findall(ns + 'input') if i.get('semantic') == 'POSITION')
+            src = sources[pos_id]
+            values = [float(x) for x in src.find(ns + 'float_array').text.split()]
+            stride = int(src.find(f'{ns}technique_common/{ns}accessor').get('stride', 3))
+            base = len(verts) // 3
+            for i in range(0, len(values), stride):
+                x, y, z_ = values[i:i + 3]
+                p = [(m[r*4]*x + m[r*4+1]*y + m[r*4+2]*z_ + m[r*4+3]) * unit for r in range(3)]
+                if y_up: p = [p[0], -p[2], p[1]]
+                verts.extend(max(-32000, min(32000, round(v * 1000))) for v in p)
+            for tag in ('triangles', 'polylist'):
+                for tri in mesh.findall(ns + tag):
+                    inputs = tri.findall(ns + 'input')
+                    step = max(int(i.get('offset', 0)) for i in inputs) + 1
+                    off = next(int(i.get('offset', 0)) for i in inputs if i.get('semantic') == 'VERTEX')
+                    p = tri.find(ns + 'p')
+                    if p is None or not p.text: continue
+                    idx = [int(v) + base for v in p.text.split()[off::step]]
+                    if tag == 'polylist':
+                        flat, at = [], 0
+                        for c in map(int, tri.findtext(ns + 'vcount').split()):
+                            for k in range(1, c - 1): flat += (idx[at], idx[at + k], idx[at + k + 1])
+                            at += c
+                        idx = flat
+                    groups.setdefault(tri.get('material') or '', array.array('I')).extend(idx)
+        if len(verts) and groups:
+            out[name] = {'v': _b64(verts), 'g': [[k, _b64(v)] for k, v in groups.items()]}
+    return out
+
+class Models:
+    """Finds and converts the meshes for whatever parts are fitted to a car."""
+    def __init__(self, launcher, content, cache):
+        self.content, self.cache = content, cache
+        self.mods = server_mods(launcher)[0]
+        self.memory = {}  # indexes already read from the cache this run
+
+    def _key(self, kind, path): return f'1|{kind}|{os.path.basename(path)}|{os.path.getsize(path)}'
+    def _once(self, kind, path, make):
+        key = self._key(kind, path)
+        if key not in self.memory: self.memory[key] = _cached(self.cache, key, lambda: make(path))
+        return self.memory[key]
+    def _parts(self, path): return self._once('jbeam2', path, _jbeam_index)
+    def _names(self, path): return self._once('dae', path, _dae_names)
+
+    def _zips(self, model, car_mods):
+        base = [os.path.join(self.content, f) for f in (model + '.zip',)]
+        common = [os.path.join(self.content, 'common.zip')]
+        own = [p for n, p in self.mods if n in car_mods]
+        rest = [p for n, p in self.mods if n not in car_mods]
+        return [p for p in own + base + common if os.path.isfile(p)], rest
+
+    def load(self, model, car_mods, tree, progress=lambda text: None, variables=None):
+        """tree: [[slot path, part name], ...] with parents before children."""
+        first, rest = self._zips(model, set(car_mods))
+        folder = model.lower()
+        merged = self.memory.setdefault('merged|' + '|'.join(sorted(car_mods)) + '|' + folder, {})
+        def lookup(group, sources, name):
+            if group not in merged:
+                table = merged[group] = {}
+                for path in sources:
+                    progress('Reading parts in ' + os.path.basename(path))
+                    try:
+                        for k, v in self._parts(path).items(): table.setdefault(k, v)
+                    except Exception: pass
+            return merged[group].get(folder + '/' + name) or merged[group].get('common/' + name)
+        offsets, chosen, instances = {'/': [0, 0, 0]}, {}, []
+        for path, name in tree:
+            info = lookup(0, first, name) or lookup(1, rest, name)
+            if not info: continue
+            chosen[path] = info
+            def numbers(v): return [evaluate(x, variables or {}) for x in v]
+            off = offsets.get(path, [0, 0, 0])
+            for slot in [p for p, _ in tree if p.startswith(path) and p != path and p[len(path):].count('/') == 1]:
+                o = numbers(info['o'].get(slot[len(path):-1], [0, 0, 0]))
+                offsets[slot] = [off[0] + o[0], off[1] + o[1], off[2] + o[2]]
+            for mesh, pos, rot, scale in info['f']:
+                pos, rot, scale = numbers(pos), numbers(rot), numbers(scale)
+                x = pos[0] + (off[0] if pos[0] >= 0 else -off[0])
+                instances.append([name, mesh, [x, pos[1] + off[1], pos[2] + off[2]], rot, scale])
+        need = {i[1] for i in instances}
+        meshes = {}
+        for path in first + rest:
+            if not need - set(meshes): break
+            progress('Looking for models in ' + os.path.basename(path))
+            try: names = self._names(path)
+            except Exception: continue
+            by_file = collections.defaultdict(set)
+            for n in need - set(meshes):
+                if n in names: by_file[names[n]].add(n)
+            for dae, wanted in by_file.items():
+                progress('Converting ' + os.path.basename(dae))
+                missing = []
+                for n in wanted:
+                    key = self._key('mesh|' + dae + '|' + n, path)
+                    f = os.path.join(self.cache, hashlib.sha1(key.encode()).hexdigest()[:20] + '.z')
+                    if os.path.isfile(f): meshes[n] = _cached(self.cache, key, dict)
+                    else: missing.append(n)
+                if missing:
+                    try: got = _read_meshes(path, dae, set(missing))
+                    except Exception: got = {}
+                    for n in missing:
+                        value = got.get(n, {})
+                        meshes[n] = _cached(self.cache, self._key('mesh|' + dae + '|' + n, path), lambda: value)
+        return {'meshes': {n: m for n, m in meshes.items() if m}, 'instances': [i for i in instances if meshes.get(i[1])],
+                'missing': len({i[1] for i in instances if not meshes.get(i[1])})}

@@ -35,9 +35,15 @@ svg{background:var(--card);border:1px solid var(--line);border-radius:14px}#hero
 .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.stat b{font-size:20px;font-variant-numeric:tabular-nums}
 dialog{background:var(--panel);border-color:var(--line);border-radius:16px;padding:18px}dialog::backdrop{background:#000a}
 aside{overflow-x:hidden}.car>div{min-width:0;overflow-wrap:anywhere}.car img{flex:none}.topbar{background:#0c0f15}
+#box3d{position:relative;height:290px;border:1px solid var(--line);border-radius:16px;background:radial-gradient(120% 90% at 50% 20%,#3a4357,#0d1017 75%);overflow:hidden;margin-bottom:6px}
+#box3d canvas{width:100%;height:100%;cursor:grab;touch-action:none}#box3d.big{position:fixed;inset:64px 12px 12px;height:auto;z-index:20}
+#msg3d{position:absolute;left:10px;bottom:8px;right:52px;font-size:11px;color:#c5cddb;pointer-events:none}#paint{position:absolute;top:8px;left:8px;width:42px;height:32px;padding:2px}#big3d{position:absolute;top:8px;right:8px;padding:4px 10px}
+#gal{width:min(900px,90vw);max-height:82vh}#galgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;gap:6px;padding:8px;text-align:center}.tile.on{border-color:var(--acc)}.pic{height:110px;display:grid;place-items:center;border-radius:8px;background:radial-gradient(#3a4357,#12151d)}.pic img{max-width:100%;max-height:110px}
 </style></head><body>
 <header><b>Hacka Beam Tune</b><span id="status" class="dim"></span><button id="update" class="go" hidden></button><button id="sync" hidden>Rescan / Sync Server Mods</button><button id="gear" hidden>Settings</button></header>
 <dialog id="dlg"><h3>Folders</h3><div id="paths"></div><div class="bar"><button id="savepaths" class="go">Save</button><button onclick="dlg.close()">Cancel</button></div></dialog>
+<dialog id="gal"><div class="bar"><h3 id="galtitle" style="margin:0;flex:1"></h3><button onclick="gal.close()">Close</button></div><div id="galgrid"></div></dialog>
 <aside><input id="q" placeholder="Search cars or mods" style="width:100%"><div id="count" class="dim" style="margin:6px 0"></div><div id="list"></div></aside>
 <main><div id="head"><h2>Pick a car</h2><p class="dim">Then choose parts, move the sliders and export.</p></div></main>
 <section id="view"></section>
@@ -56,10 +62,12 @@ $('#q').oninput=list;
 const api=()=>window.pywebview?.api;
 function load(c){const s=el('script',{src:'data/cars/'+c.file+'.js?'+Date.now()});s.onload=async()=>{const data=CAR;data.info=c;if(api())Object.assign(data.configs,await api().my_configs(data.model));car=data;
  const n=Object.keys(car.configs);start(car.configs[car.default]?car.default:n[0]||'');list();s.remove()};document.body.append(s)}
-const part=k=>car.parts[k]||COMMON[k];
+const word=v=>typeof v!=='object'?String(v??'').replace(/^ui\.vehicleconfig\.(?:[a-z]+\.)*?(?:information\.(?:name|type|color)|brand|wheelType|finish|color|type)\./i,'').replace(/^ui\.[a-z0-9_.]*?\.(?=[A-Z0-9])/,''):v&&phrase(v);
+function phrase(o){const c=o.ctx||{},t=String(o.txt||'');let out=/\.generic\./.test(t)?['size','type','color'].map(k=>word(c[k])).filter(Boolean).join(' '):word(t);let brand=word(c.brand1||c.brand||'');out=/BRAND/.test(out)?out.replace('BRAND',brand):brand&&!out.includes(brand)?brand+' '+out:out;return out.trim()}
+const part=k=>{const p=car.parts[k]||COMMON[k];if(p&&p.n&&typeof p.n==='object')p.n=phrase(p.n);return p};
 const types=p=>[].concat(p.t);
 function flatten(pc){const o={...(pc.parts||{})};(function walk(n){if(!n||!n.children)return;for(const[id,c]of Object.entries(n.children)){o[c.path||id]=c.chosenPartName||'';walk(c)}})(pc.partsTree);return o}
-function start(name){const c=car.configs[name];const pc=c?c.pc:{};base={name,pc,parts:flatten(pc),vars:pc.vars||{},img:c&&c.img};picked={};vars={};render()}
+function start(name){V3.paints=null;const c=car.configs[name];const pc=c?c.pc:{};base={name,pc,parts:flatten(pc),vars:pc.vars||{},img:c&&c.img};picked={};vars={};render()}
 
 function resolve(){chosen={};slots=[];allVars={};const names=[...new Set([car.main,...Object.keys(car.parts),...car.common])].filter(part);
  const by={};for(const k of names)for(const t of types(part(k)))(by[t]||=[]).push(k);
@@ -87,10 +95,10 @@ function render(){resolve();
  if(tab==='tune'){const g={};for(const v of Object.values(allVars)){if(v[1]!=='range'||num(v[5])==null||num(v[6])==null||val(v[0])==null)continue;(g[v[3]||'Other']||=[]).push(v)}
   for(const[cat,vs]of Object.entries(g).sort()){const card=el('div',{class:'card'},el('h3',{},cat));body.append(card);for(const v of vs){const lo=Math.min(v[5],v[6]),hi=Math.max(v[5],v[6]),x=val(v[0]);
    const out=el('span',{},fmt(shown(v,x))+' '+(v[2]||''));const changed=()=>vars[v[0]]!==undefined;
-   const row=el('div',{class:'row'+(changed()?' chg':'')},el('span',{title:v[0]},label(v)),el('input',{type:'range',min:lo,max:hi,step:(hi-lo)/200||1,value:x,oninput:e=>{vars[v[0]]=+e.target.value;out.textContent=fmt(shown(v,+e.target.value))+' '+(v[2]||'');row.classList.add('chg');draw()}}),out);card.append(row)}}
+   const row=el('div',{class:'row'+(changed()?' chg':'')},el('span',{title:v[0]},label(v)),el('input',{type:'range',min:lo,max:hi,step:(hi-lo)/200||1,value:x,oninput:e=>{vars[v[0]]=+e.target.value;if(/offset|track/i.test(v[0]))show3d();out.textContent=fmt(shown(v,+e.target.value))+' '+(v[2]||'');row.classList.add('chg');draw()}}),out);card.append(row)}}
   if(!Object.keys(g).length)body.append(el('p',{class:'dim'},'These parts have no tuning sliders. Try adjustable suspension, differential or gearbox parts.'))}
  else if(tab==='parts'){const card=el('div',{class:'card'});body.append(card);for(const s of slots){if(!s.opts.length)continue;
-   card.append(el('div',{class:'row'+(s.now!==s.was?' chg':''),style:'grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)'},el('span',{style:'padding-left:'+s.depth*12+'px'},String(s.label)),el('select',{onchange:e=>{picked[s.full]=e.target.value;render()}},el('option',{value:''},'(empty)'),...s.opts.map(o=>el('option',{value:o,selected:o===s.now&&'selected'},String(part(o).n||o))).sort((a,b)=>a.text.localeCompare(b.text)))))}}
+   card.append(el('div',{class:'row'+(s.now!==s.was?' chg':''),style:'grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) 42px'},el('span',{style:'padding-left:'+s.depth*12+'px'},String(s.label)),el('select',{onchange:e=>{picked[s.full]=e.target.value;render()}},el('option',{value:''},'(empty)'),...s.opts.map(o=>el('option',{value:o,selected:o===s.now&&'selected'},String(part(o).n||o))).sort((a,b)=>a.text.localeCompare(b.text))),el('button',{title:'See pictures of the options',onclick:()=>gallery(s),onmouseenter:()=>{V3.hot=s.now;mark()},onmouseleave:()=>{V3.hot=null;mark()}},'🖼')))}}
  else{const c=changes();body.append(...(c.length?c.map(t=>el('p',{},t)):[el('p',{class:'dim'},'No changes yet.')]))}
  m.scrollTop=y;draw()}
 
@@ -232,7 +240,7 @@ function topView(M){const g=s('svg',{viewBox:'0 0 400 190'});const c=k=>M.change
 const stat=(label,value)=>el('div',{class:'stat'},el('small',{},label),el('b',{},value));
 function gauge(left,right,pos){return el('div',{},el('div',{class:'gauge'},el('i',{style:`left:calc(${clamp(pos,0,1)*100}% - 2px)`})),el('div',{class:'ends'},el('small',{},left),el('small',{},right)))}
 function draw(){const v=$('#view'),y=v.scrollTop;v.replaceChildren();const M=model();
- if(base.img||car.info.img)v.append(el('img',{id:'hero',src:base.img||car.info.img}),el('small',{},'Saved preview of the starting car, not your edits'));
+ v.append(V3.box);show3d();
  v.append(el('h3',{},'Live schematic'),side(M),el('div',{style:'height:6px'}),topView(M),el('small',{},'A generic body, not this car. Orange marks parts you changed.'));
  v.append(el('h3',{},'Alignment'),wheels());
  v.append(el('h3',{},'Handling & weight (estimates)'),el('div',{class:'stats'},
@@ -249,11 +257,102 @@ function draw(){const v=$('#view'),y=v.scrollTop;v.replaceChildren();const M=mod
   v.append(el('h3',{},'Speed in each gear (estimate)'),chart(M.gears.map((r,i)=>({c:cols[i%6],p:[[0,0],[spd(r),M.red]]})),'mph',Math.max(...M.gears.map(spd))),el('small',{},M.gears.map((r,i)=>(i+1)+': '+Math.round(spd(r))).join('  ·  ')+' mph, final drive '+fmt(M.fd)))}
  v.append(el('h3',{},'Changes ('+changes().length+')'),...changes().map(t=>el('div',{},el('small',{},t))));v.scrollTop=y}
 
+
+// ---- 3D box -------------------------------------------------------------
+const V3={geo:new Map(),inst:[],yaw:-0.7,pitch:0.28,zoom:1,spin:true,sig:'',center:[0,0,0.6],radius:2.6,hot:null};
+(function setup(){
+ const box=el('div',{id:'box3d'}),cv=el('canvas'),msg=el('div',{id:'msg3d'}),paint=el('input',{type:'color',id:'paint',title:'Paint color'}),big=el('button',{id:'big3d',onclick:()=>{box.classList.toggle('big')}},'⤢');
+ box.append(cv,msg,paint,big);V3.box=box;V3.cv=cv;V3.msg=msg;V3.paint=paint;
+ const gl=cv.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true});V3.gl=gl;if(!gl){msg.textContent='3D is not available on this PC';return}
+ const sh=(t,src)=>{const s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
+ const p=gl.createProgram();
+ gl.attachShader(p,sh(gl.VERTEX_SHADER,`#version 300 es
+in vec3 a;uniform mat4 vp,m;out vec3 w;void main(){w=(m*vec4(a,1.)).xyz;gl_Position=vp*vec4(w,1.);}`));
+ gl.attachShader(p,sh(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;in vec3 w;uniform vec4 c;uniform vec3 eye;uniform float gloss;out vec4 o;
+void main(){vec3 n=normalize(cross(dFdx(w),dFdy(w)));vec3 v=normalize(eye-w);if(dot(n,v)<0.)n=-n;
+vec3 l=normalize(vec3(.4,-.6,.75));float d=max(dot(n,l),0.),sky=.5+.5*n.z,s=pow(max(dot(reflect(-l,n),v),0.),40.)*gloss,rim=pow(1.-max(dot(n,v),0.),4.)*gloss*.5;
+o=vec4(c.rgb*(.22+.38*sky+.55*d)+vec3(s+rim),c.a);}`));
+ gl.linkProgram(p);gl.useProgram(p);V3.u=Object.fromEntries(['vp','m','c','eye','gloss'].map(n=>[n,gl.getUniformLocation(p,n)]));V3.a=gl.getAttribLocation(p,'a');
+ let drag=null;cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];V3.spin=false;cv.setPointerCapture(e.pointerId)};
+ cv.onpointerup=()=>drag=null;cv.onpointermove=e=>{if(!drag)return;V3.yaw-=(e.clientX-drag[0])*0.008;V3.pitch=clamp(V3.pitch+(e.clientY-drag[1])*0.008,-0.2,1.45);drag=[e.clientX,e.clientY]};
+ cv.onwheel=e=>{e.preventDefault();V3.zoom=clamp(V3.zoom*(1+Math.sign(e.deltaY)*0.1),0.35,2.5)};cv.ondblclick=()=>{V3.spin=true;V3.zoom=1};
+ paint.oninput=()=>{const h=paint.value,c=[1,3,5].map(i=>parseInt(h.substr(i,2),16)/255);
+  const old=buildPaints();V3.paints=[{...(old[0]||{roughness:0.4,metallic:0.3,clearcoat:1,clearcoatRoughness:0.05}),baseColor:[...c,1]},...[1,2].map(i=>old[i]||old[0]||{baseColor:[...c,1],roughness:0.4,metallic:0.3,clearcoat:1,clearcoatRoughness:0.05})]};
+ const tick=()=>{if(box.isConnected&&!document.hidden){if(V3.spin)V3.yaw+=0.004;scene(cv,V3.inst,V3.center,V3.radius,V3.zoom)}requestAnimationFrame(tick)};requestAnimationFrame(tick)})();
+function buildPaints(){return V3.paints||base?.pc?.paints||[]}
+function bytes(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u.buffer}
+function upload(key,m){if(V3.geo.has(key))return V3.geo.get(key);const gl=V3.gl,q=new Int16Array(bytes(m.v)),pos=new Float32Array(q.length);
+ const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(let i=0;i<q.length;i++){const v=q[i]/1000,k=i%3;pos[i]=v;if(v<lo[k])lo[k]=v;if(v>hi[k])hi[k]=v}
+ const vb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.STATIC_DRAW);
+ const groups=m.g.map(([mat,b])=>{const idx=new Uint32Array(bytes(b)),ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);return{mat,ib,n:idx.length}});
+ const g={vb,groups,lo,hi};V3.geo.set(key,g);return g}
+function matrix(pos,rot,scale){const[x,y,z]=rot.map(a=>a*Math.PI/180),cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);
+ const r=[cz*cy,cz*sy*sx-sz*cx,cz*sy*cx+sz*sx, sz*cy,sz*sy*sx+cz*cx,sz*sy*cx-cz*sx, -sy,cy*sx,cy*cx];
+ return new Float32Array([r[0]*scale[0],r[3]*scale[0],r[6]*scale[0],0, r[1]*scale[1],r[4]*scale[1],r[7]*scale[1],0, r[2]*scale[2],r[5]*scale[2],r[8]*scale[2],0, pos[0],pos[1],pos[2],1])}
+function look(mat,name){const t=(mat+' '+name).toLowerCase(),paint=buildPaints()[0]?.baseColor||[0.75,0.08,0.08];
+ if(/glass|windshield|window/.test(mat.toLowerCase()))return[[0.25,0.35,0.45,0.35],1];
+ if(/tire|tyre|rubber/.test(t))return[[0.05,0.05,0.055,1],0.1];
+ if(/headlight|lights?_glass|lens/.test(t))return[[0.85,0.9,0.95,1],1];
+ if(/taillight|tail_light|brakelight/.test(t))return[[0.55,0.03,0.03,1],0.8];
+ if(/chrome|alum|steel|metal|rim|wheel(?!.*arch)|disc|rotor|exhaust/.test(t))return[[0.55,0.57,0.6,1],0.9];
+ if(/caliper/.test(t))return[[0.7,0.1,0.08,1],0.6];
+ if(/interior|seat|dash|carpet|steer|trim|black|plastic|underbody|chassis|grill|carbon/.test(t))return[[0.09,0.095,0.11,1],0.25];
+ if(/engine|radiator|diff|susp|brake|axle|transmission|mech|driveshaft|strut|spring|swaybar|hub/.test(t))return[[0.28,0.29,0.31,1],0.4];
+ return[[paint[0],paint[1],paint[2],1],0.85]}
+function scene(cv,inst,center,radius,zoom,yaw=V3.yaw,pitch=V3.pitch){const gl=V3.gl;if(!gl)return;
+ const w=cv.clientWidth*devicePixelRatio|0||cv.width,h=cv.clientHeight*devicePixelRatio|0||cv.height;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+ gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+ const dist=radius*zoom/Math.tan(0.3)*Math.max(1,h/w)*0.82,cp=Math.cos(pitch),eye=[center[0]+dist*cp*Math.sin(yaw),center[1]-dist*cp*Math.cos(yaw),center[2]+dist*Math.sin(pitch)];
+ const n=(a)=>{const l=Math.hypot(...a);return a.map(x=>x/l)},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ const f=n(center.map((c,i)=>c-eye[i])),s=n(cross(f,[0,0,1])),u=cross(s,f),F=1/Math.tan(0.3),near=0.05,far=200;
+ const view=[s[0],u[0],-f[0],0, s[1],u[1],-f[1],0, s[2],u[2],-f[2],0, -dot(s,eye),-dot(u,eye),dot(f,eye),1];
+ const proj=[F/(w/h),0,0,0, 0,F,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+ const vp=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)vp[c*4+r]+=proj[k*4+r]*view[c*4+k];
+ gl.uniformMatrix4fv(V3.u.vp,false,vp);gl.uniform3fv(V3.u.eye,eye);gl.enableVertexAttribArray(V3.a);
+ for(const glass of[false,true]){gl.depthMask(!glass);for(const it of inst){gl.bindBuffer(gl.ARRAY_BUFFER,it.g.vb);gl.vertexAttribPointer(V3.a,3,gl.FLOAT,false,0,0);gl.uniformMatrix4fv(V3.u.m,false,it.m);
+  for(const grp of it.g.groups){let[c,gloss]=look(grp.mat,it.mesh);if((c[3]<1)!==glass)continue;if(it.hot)c=[1,0.55,0.05,c[3]];gl.uniform4fv(V3.u.c,c);gl.uniform1f(V3.u.gloss,gloss);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,grp.ib);gl.drawElements(gl.TRIANGLES,grp.n,gl.UNSIGNED_INT,0)}}}
+ gl.depthMask(true)}
+function build(data){const inst=data.instances.map(([part,mesh,pos,rot,scale])=>({part,mesh,g:upload(car.model+'|'+mesh+'|'+data.meshes[mesh].v.length,data.meshes[mesh]),m:matrix(pos,rot,scale)}));
+ const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const{g,m}of inst)for(const x of[g.lo,g.hi])for(const y of[g.lo,g.hi])for(const z of[g.lo,g.hi]){const p=[x[0],y[1],z[2]];
+   for(let k=0;k<3;k++){const v=m[k]*p[0]+m[4+k]*p[1]+m[8+k]*p[2]+m[12+k];if(v<lo[k])lo[k]=v;if(v>hi[k])hi[k]=v}}
+ return{inst,center:lo.map((v,i)=>(v+hi[i])/2),radius:Math.max(0.15,Math.hypot(...hi.map((v,i)=>v-lo[i]))/2)}}
+const fetch3d=(model,mods,tree,v={})=>api()?.car3d?api().car3d(model,mods,tree,v):window.test3d?window.test3d(model,mods,tree,v):null;
+function mark(){const changed=new Set(slots.filter(s=>s.now&&s.now!==s.was).map(s=>s.now));for(const i of V3.inst)i.hot=changed.has(i.part)||i.part===V3.hot}
+let wait3d;
+function show3d(){const tree=[['/',car.main],...Object.entries(chosen)],values=Object.fromEntries(Object.keys(allVars).map(n=>[n,val(n)]).filter(x=>x[1]!=null)),geo=Object.entries(values).filter(([n])=>/offset|track|height|wheel|tire/i.test(n)),sig=car.model+JSON.stringify([tree,geo]);mark();
+ const c=buildPaints()[0]?.baseColor;if(c)V3.paint.value='#'+c.slice(0,3).map(x=>Math.round(clamp(x,0,1)*255).toString(16).padStart(2,'0')).join('');
+ if(sig===V3.sig)return;V3.sig=sig;clearTimeout(wait3d);
+ wait3d=setTimeout(async()=>{if(!api()&&!window.test3d){V3.msg.textContent='The 3D view works in the desktop app';return}
+  V3.msg.textContent='Loading 3D model… the first time can take a few minutes';
+  const poll=setInterval(async()=>{const t=await api()?.status3d?.();if(t&&V3.sig===sig)V3.msg.textContent=t},800);
+  let data;try{data=await fetch3d(car.model,car.info.mods,tree,values)}catch(e){data={error:String(e)}}clearInterval(poll);
+  if(V3.sig!==sig||!data)return;if(data.error){V3.msg.textContent='3D: '+data.error;V3.inst=[];return}
+  const b=build(data);const first=V3.model!==car.model;V3.model=car.model;V3.inst=b.inst;if(first){V3.center=b.center;V3.radius=b.radius;V3.spin=true;V3.zoom=1}mark();
+  V3.msg.textContent=!b.inst.length?'This mod has no 3D model the app can read':data.missing?data.missing+' pieces not shown · drag to spin':'Drag to spin · scroll to zoom'},350)}
+
+// ---- pictures of parts --------------------------------------------------
+const thumbs=new Map();
+async function partPicture(name){const key=car.model+'|'+name;if(thumbs.has(key))return thumbs.get(key);let url=null;
+ const data=await fetch3d(car.model,car.info.mods,[['/',name]]);
+ if(data&&!data.error&&data.instances.length){const seen=new Set(),b=build({...data,instances:data.instances.filter(i=>!seen.has(i[1])&&seen.add(i[1]))}),c=V3.cv,w=c.width,h=c.height;for(const i of b.inst)i.hot=false;
+  scene(c,b.inst,b.center,b.radius,1.05,-0.9,0.35);const out=el('canvas');out.width=240;out.height=160;const s=Math.min(w/240,h/160);
+  out.getContext('2d').drawImage(c,(w-240*s)/2,(h-160*s)/2,240*s,160*s,0,0,240,160);url=out.toDataURL();scene(c,V3.inst,V3.center,V3.radius,V3.zoom)}
+ if(data&&!data.error)thumbs.set(key,url);return url}
+async function gallery(slot){const dlg=$('#gal'),grid=$('#galgrid'),token=V3.gallery={};$('#galtitle').textContent=slot.label;
+ const cards=slot.opts.map(o=>{const pic=el('div',{class:'pic'},'…'),card=el('button',{class:'tile'+(o===slot.now?' on':''),onclick:()=>{picked[slot.full]=o;dlg.close();render()}},pic,el('span',{},String(part(o).n||o)));return{o,pic,card}});
+ grid.replaceChildren(...cards.map(c=>c.card));dlg.showModal();
+ // Only the cards on screen are drawn; the ones scrolled to most recently go first.
+ const queue=[];let busy=false;
+ const work=async()=>{if(busy)return;busy=true;while(queue.length&&dlg.open&&V3.gallery===token){const c=queue.pop(),url=await partPicture(c.o);c.pic.replaceChildren(url?el('img',{src:url}):el('small',{},'no picture'))}busy=false};
+ const seen=new IntersectionObserver(found=>{for(const f of found.reverse())if(f.isIntersecting){seen.unobserve(f.target);queue.push(cards.find(c=>c.card===f.target))}work()},{root:null});
+ cards.forEach(c=>seen.observe(c.card))}
+
 function buildConfig(){const parts={...base.parts};
  for(const sl of slots){if(picked[sl.full]===undefined||sl.now===sl.was)continue;
   const dup=slots.filter(x=>x.id===sl.id).length>1;
   if(sl.full in parts)parts[sl.full]=sl.now;else if(dup)parts[sl.full]=sl.now;else parts[sl.id]=sl.now}
- const pc={...base.pc,format:2,model:car.model,mainPartName:car.main,parts,vars:{...base.vars,...vars}};delete pc.partsTree;delete pc.Configuration;return pc}
+ const pc={...base.pc,format:2,model:car.model,mainPartName:car.main,parts,vars:{...base.vars,...vars}};delete pc.partsTree;if(V3.paints)pc.paints=V3.paints;delete pc.Configuration;return pc}
 
 const idb=(mode,fn)=>new Promise((ok,no)=>{const r=indexedDB.open('beamtuner',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onerror=()=>no(r.error);r.onsuccess=()=>{const q=fn(r.result.transaction('k',mode).objectStore('k'));q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)}});
 let dir;

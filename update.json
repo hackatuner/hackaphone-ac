@@ -1,9 +1,9 @@
 {
- "version": 1,
- "notes": "First release",
+ "version": 2,
+ "notes": "3D view of your car with real parts, part pictures, readable wheel names",
  "files": {
-  "app.py": "2982678fa5e93f27ace5d95fde7170520048a389454cb592aeb2f0b9b9d4ae7b",
-  "core.py": "2188b8d79be1aa5083a1e2d51a4057ca3239aa51ae632aa177df4ab990be2ae1",
-  "index.html": "9aaed812da6decfb7e06b5e5148e340501c73ebe8f03eb1ca6e4ce974bcc311d"
+  "app.py": "aa25248dc1f95ba33dcb72e1117fe92ca19740ac67ee06b313082de036ca1fb2",
+  "core.py": "54f8ed28fe7d47199f20891a8e86bfad4c493963901928a1c34ad9c137d6e3bb",
+  "index.html": "1835473eee3b0ce5ef0f6b7dbd1e73f75c3ffebc261cb45bf4b17a72abbb3242"
  }
 }

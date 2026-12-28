@@ -73,6 +73,8 @@ class Api:
         self._window = None
         self._status = {'running': False}
         self._lock = threading.Lock()
+        self._lock3d = threading.Lock()
+        self._models, self._models_key, self._text3d = None, None, ''
         try: self._saved = json.load(open(SETTINGS))
         except (OSError, ValueError): self._saved = {}
 
@@ -153,6 +155,26 @@ class Api:
             self._status = {'running': False, 'error': str(e)}
 
     def status(self): return self._status
+
+    def car3d(self, model, mods, tree, variables=None):
+        with self._lock3d:
+            try:
+                s = self.get_settings()
+                key = (s['launcher'], s['content'])
+                if self._models_key != key:
+                    self._models = core.Models(*key, os.path.join(HOME, 'cache3d'))
+                    self._models_key = key
+                def step(text): self._text3d = text
+                return self._models.load(str(model), [str(m) for m in mods], [[str(a), str(b)] for a, b in tree], step,
+                                         {str(k): float(v) for k, v in (variables or {}).items() if isinstance(v, (int, float))})
+            except Exception as e:
+                os.makedirs(HOME, exist_ok=True)
+                open(os.path.join(HOME, 'error.log'), 'w').write(traceback.format_exc())
+                return {'error': str(e)}
+            finally:
+                self._text3d = ''
+
+    def status3d(self): return self._text3d
 
     def check_update(self):
         try:
