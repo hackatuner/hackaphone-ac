@@ -1,0 +1,11 @@
+{
+ "version": 24,
+ "notes": "Controller fix: the highlight no longer moves on its own. Press X / A to start using a controller.",
+ "files": {
+  "app.py": "011cf70756cf4f1b9c1401c6a86ad2e6cb7fd4782c01e915a4355b819ea9c886",
+  "core.py": "60e78a78fab77998c20ca17efe57475ee121259c28a167a88958fab6ebca2c9f",
+  "net.py": "b160a47524e009e068fe21131ca9dd4445054e75eb683d540f46e398816738eb",
+  "index.html": "58a594f04ea536d0e6a2b1357bb808c36946f65d6fecae49d3cb76f0c70ddde9"
+ },
+ "sig": "XMqGem6G84It2gbOZXRq_m31oGxNfNZbFfKqVNz4-cSycHIQWE3hiuQMfqadPq0OkyAevIjslnYflgCCPKKSBA"
+}
